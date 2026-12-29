@@ -1,0 +1,105 @@
+# Ronda: plano de implementação da v1
+
+Acompanha `docs/spec-v1.md`. Cada fase termina com algo que roda e pode ser conferido na máquina real. Nenhuma fase depende de decisão em aberto.
+
+Molde: um app anterior. Reaproveitar de lá o `scripts/build-app.sh`, o `packaging/Info.plist`, os entitlements e o padrão `Theme` e `MenuBarIcon`, adaptando nomes. Não copiar Sparkle nem `release.sh`.
+
+Regras de trabalho: Swift 6 com concorrência estrita, zero dependências, PT-BR em UI e mensagens, cores só via `Theme`, sem commit sem pedido.
+
+## Fase 0: snapshot pela linha de comando
+
+Objetivo: `swift run ronda-cli snapshot --json` imprime o estado real da máquina, agrupado por projeto.
+
+| # | Tarefa | Arquivos | Pronto quando |
+|---|---|---|---|
+| 0.1 | Esqueleto SwiftPM com biblioteca, CLI e target de teste (`RondaApp` entra na 1.1) | `Package.swift`, `Sources/RondaEngine`, `Sources/ronda-cli`, `Tests/RondaEngineTests` | `swift build` e `swift test` passam vazios |
+| 0.2 | Modelo de dados, todo `Codable` e `Sendable` | `Snapshot.swift` | Teste de ida e volta em JSON |
+| 0.3 | Executor de comandos com timeout, captura de saída e lista de argumentos (nunca string de shell). Resolve na inicialização o caminho absoluto de `git`, `docker`, `gh`, `claude`, `codex` e `orca` | `Shell.swift`, `Tools.swift` | Teste com `echo`, com comando que estoura o tempo e com ferramenta ausente; a CLI roda com `env -i` e ainda acha as ferramentas |
+| 0.4 | Processos: lista, `phys_footprint`, cwd, início, pai | `ProcessCollector.swift` | Memória de 3 processos bate com o Monitor de Atividade |
+| 0.5 | Sessões: casa processo `claude`/`codex` com `sessions/<pid>.json` de cada pasta de configuração, com todos os campos opcionais e conferência do início do processo; soma a árvore de filhos por processo pai; marca comando repetido entre sessões | `SessionCollector.swift` | Todo processo `claude` aparece, com ou sem arquivo; teste com fixture dos estados `idle`, `busy`, `shell`, `waiting` e tipo `bg`; `exemplo mcp` aparece como repetido |
+| 0.6 | Docker: parser de `docker ps` e `docker stats` em JSON, agrupado por label de stack, com caminho do projeto. O parser já aceita a saída contínua do `docker stats`; o processo contínuo entra na 1.4 | `DockerCollector.swift` | Teste com fixture; soma da stack padaria bate com `docker stats` |
+| 0.7a | Worktrees: descoberta de repositórios e parser de `worktree list --porcelain` (inclui bloqueada e HEAD destacado), sempre com `GIT_OPTIONAL_LOCKS=0` | `WorktreeCollector.swift` | Teste com fixture do porcelain |
+| 0.7b | Fatos de cada worktree: arquivos soltos, ignorados relevantes, merge simulado com código de saída, ancestralidade, rebase ou merge em andamento, submódulos | `WorktreeFacts.swift` | Testes em repositórios temporários |
+| 0.7c | Classificador puro: fatos mais PR entram, estado sai | `WorktreeState.swift` | Matriz de testes: squash, squash com a main evoluindo no mesmo trecho, branch sem commit, commits locais depois do merge, HEAD destacado, bloqueada, sem `origin`, nome de branch reutilizado |
+| 0.7d | Política de `git fetch`: ao pedir, no máximo a cada 10 minutos por repositório | `FetchPolicy.swift` | Segundo pedido dentro da janela não roda fetch |
+| 0.8 | Tamanho em disco em segundo plano com cache | `DiskUsage.swift` | Segunda chamada responde na hora |
+| 0.9 | Agrupamento por projeto | `ProjectGrouper.swift` | Teste: worktree em `/private/tmp` cai no projeto certo; stack cai pelo label de caminho |
+| 0.10 | Órfãos pela regra da spec | `OrphanCollector.swift` | O script de suporte e o `mysqld` aparecem; processos do sistema não |
+| 0.11 | CLI `snapshot` com `--json` e saída em tabela | `ronda-cli/main.swift` | Conferência manual contra `ps`, `docker stats` e `git worktree list` |
+| 0.12 | Linha de base da métrica: a CLI conta os itens vencidos e grava um registro por dia | `ronda-cli/main.swift`, `Baseline.swift` | `ronda-cli baseline` gera a contagem de hoje |
+
+Riscos da fase: `proc_pidinfo` pode falhar para processo de outro usuário (ignorar em silêncio). O `git merge-tree --write-tree` exige git 2.38 ou superior; a máquina tem o 2.98. O `libproc` foi conferido sem entitlements para processos do mesmo usuário.
+
+## Fase 1: popover somente leitura
+
+Objetivo: o app abre na barra de menu e mostra o mesmo que a CLI, com a interface do protótipo.
+
+| # | Tarefa | Arquivos | Pronto quando |
+|---|---|---|---|
+| 1.1 | App `MenuBarExtra` em estilo janela, tema escuro forçado, `LSUIElement` | `RondaApp.swift`, `packaging/Info.plist` | Ícone aparece sem ícone no Dock |
+| 1.2 | `Theme` com as cores do protótipo e fontes do sistema | `Theme.swift` | Nenhuma cor fora do `Theme` |
+| 1.3 | Ícone de chave com ponto de estado | `MenuBarIcon.swift` | Ponto muda entre âmbar e verde |
+| 1.4 | Fachada observável: amostra a cada 2 s com o popover aberto, uma leve por minuto fechado, varredura de worktrees ao abrir. Mantém um `docker stats` contínuo com o popover aberto e mede ociosidade por CPU entre amostras para sessões sem arquivo | `RondaEngine.swift` | Com o popover fechado, o app fica perto de 0% de CPU |
+| 1.5 | Cabeçalho: memória em uso, pressão, selo de liberável, barra por projeto | `HeaderView.swift` | Números batem com a CLI |
+| 1.6 | Grupos e linhas com ícone, estado, peso e microbarra | `ProjectGroupView.swift`, `ItemRow.swift` | Visual confere com `prototipo.html?v=D` |
+| 1.7 | Seção de órfãos, só leitura, com "manter sempre" | `OrphansView.swift` | Item silenciado não volta |
+| 1.8 | Script de build e instalação | `scripts/build-app.sh` | `--install` coloca o app em `/Applications` e abre |
+
+Pausa de classificação: depois da fase 1, usar o app alguns dias só olhando. Qualquer worktree classificada errado vira caso novo na matriz de testes de 0.7c antes de existir botão de apagar.
+
+Ao preencher `mergedPullRequest` na fase 2, fazer isso antes da busca por repositórios em `WorktreeFactsReader.read`. Preenchido depois, uma worktree viva viraria morta sem passar por essa busca.
+
+Caso já conhecido (29/12/2026): a `padaria-antiga` aparece como desconhecida por "commits fora de qualquer branch". São versões antigas de um rebase, de uma branch que já foi apagada, sem trabalho perdido. A regra erra para o lado seguro. Se isso se repetir no uso, considerar só os commits feitos com HEAD destacado.
+
+## Fase 2: ações básicas
+
+Objetivo: parar stack, hibernar sessão e apagar worktree, com retorno e desfazer.
+
+| # | Tarefa | Arquivos | Pronto quando |
+|---|---|---|---|
+| 2.1 | Protocolo de ação com pré-checagem obrigatória do estado atual | `Actions.swift` | Teste: ação recusa item cujo estado mudou |
+| 2.2 | Histórico local em JSON, com os dados para retomar | `History.swift` | Teste de gravação e leitura |
+| 2.3 | Parar stack, com progresso e "Subir de novo" | `StackActions.swift` | Stack de teste para e volta |
+| 2.4 | Hibernar sessão: grava no histórico, encerra a árvore por processo pai (TERM, depois KILL), confere o início do processo, confirma se estiver ocupada | `SessionActions.swift` | Sessão de teste some sem deixar filho vivo, e o registro fica |
+| 2.5 | Retomar: abre terminal na pasta e conta da sessão com `claude --resume <id>`, pelo `orca terminal create` quando o Orca estiver disponível e pelo Terminal do sistema caso contrário, sempre com lista de argumentos | `SessionActions.swift` | Conversa volta no ponto em que parou |
+| 2.6 | Apagar worktree morta ou vazia: pasta para a Lixeira e `git worktree prune`; nas do Orca, `orca worktree rm` depois de salvar os ignorados relevantes. Desfazer restaura da Lixeira e repara o vínculo | `WorktreeActions.swift` | Teste em repositório temporário: `.env` sobrevive na Lixeira e o desfazer devolve a worktree funcionando |
+| 2.7 | Retorno na linha: confirmação, o que liberou, desfazer, erro com a saída do comando | `ItemRow.swift`, `FeedbackRow.swift` | Os três fluxos do vídeo funcionam de verdade |
+| 2.8 | Tela de histórico com retomar | `HistoryView.swift` | Lista as ações do dia |
+
+## Fase 3: fechar tarefa
+
+| # | Tarefa | Arquivos | Pronto quando |
+|---|---|---|---|
+| 3.1 | Estado do PR por branch via `gh pr list --head`, com `headRefOid`, e cache de 5 minutos. Entra como fato no classificador de 0.7c | `PullRequests.swift` | Teste com fixture de JSON do `gh`; sem `gh`, devolve "desconhecido"; PR de branch homônima antiga é rejeitado |
+| 3.2 | Montagem da tarefa: worktree, sessões dentro dela e stacks do caminho dela | `TaskBundle.swift` | Teste de agrupamento |
+| 3.3 | Cartão "Tarefa concluída", só para worktree morta ou concluída com sessão aberta, com execução em ordem e parada no primeiro erro | `CloseTaskAction.swift`, `TaskCardView.swift` | PR de teste mergeado gera o cartão; um clique limpa tudo; commit local depois do merge impede o cartão |
+| 3.5 | Encerrar projeto: as ações da fase 2 em lote, pulando o que não é seguro e listando o que pulou | `CloseProjectAction.swift` | Projeto de teste com um item de cada estado |
+| 3.4 | Estado "concluída com sessão aberta" na interface | `ItemRow.swift` | Worktree mergeada com sessão aparece com "Encerrar e apagar" |
+
+Pausa de uso real: depois da fase 3, usar o app por alguns dias e medir a métrica da spec (itens vencidos no fim do dia) antes de seguir.
+
+## Fase 4: conversa com a IA
+
+| # | Tarefa | Arquivos | Pronto quando |
+|---|---|---|---|
+| 4.1 | Conferir na documentação os valores de `--output-format` e `--json-schema` do `claude`, e de `--output-schema` do `codex`. Montar a chamada isolada: `--tools ""`, `--strict-mcp-config`, `--no-session-persistence`; no Codex, `--sandbox read-only` | notas na spec, `Advisor.swift` | Teste: a chamada não abre nenhum processo MCP e responde dentro do tempo |
+| 4.1b | Snapshot para a IA: sem linha de comando nem ambiente, com ids opacos | `AdvisorSnapshot.swift` | Teste: nenhum argv aparece no JSON enviado |
+| 4.2 | Contrato de resposta: texto mais lista de ações `{tipo, idDoItem}` validada contra o snapshot | `AdvisorProtocol.swift` | Teste: ação com id inexistente ou tipo desconhecido é descartada |
+| 4.3 | Cliente Claude com timeout de 20 s e cliente Codex como fallback | `Advisor.swift` | Teste com executável falso que demora: o fallback assume |
+| 4.4 | Conversa: histórico de turnos na memória, snapshot novo a cada turno | `Conversation.swift` | Pergunta de seguimento usa o estado atualizado |
+| 4.5 | Interface: campo no rodapé com ⌘K, mensagens, cartões de ação, sugestões de pergunta | `ConversationView.swift`, `ActionCard.swift` | Fluxo do vídeo funciona com resposta real |
+
+## Fase 5: levar para a main com IA
+
+| # | Tarefa | Arquivos | Pronto quando |
+|---|---|---|---|
+| 5.1 | Folha da worktree: arquivos alterados e novos, diffstat, ações em uma linha | `WorktreeSheet.swift` | Confere com o protótipo |
+| 5.2 | Pedido de plano em modo somente leitura, rodando na worktree | `MainlinePlanner.swift` | Plano real para uma worktree de teste, sem nenhum arquivo alterado |
+| 5.3 | Aprovar abre sessão de agente na worktree com o plano como pedido | `MainlinePlanner.swift` | Sessão abre no lugar certo com o texto certo |
+| 5.4 | Descartar com lista de arquivos e confirmação, salvando antes um patch e os arquivos novos no histórico | `WorktreeActions.swift` | Teste em repositório temporário: o patch reaplica o que foi descartado |
+
+## Revisão
+
+- Ao fim de cada fase: `swift build`, `swift test` e revisão do diff pelo agente `cr`.
+- Antes de começar a fase 0 e ao fim das fases 2 e 5: revisão de arquitetura e de risco de perda de dados.
+- Toda ação que apaga algo tem teste automatizado em repositório ou diretório temporário, nunca em projeto real.

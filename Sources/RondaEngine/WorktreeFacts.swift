@@ -1,0 +1,203 @@
+import Foundation
+
+struct WorktreeFactsReader: Sendable {
+    let shell: Shell
+
+    /// Branch padrão remota (`origin/main`). Sem `origin/HEAD`, só aceita quando existe apenas uma entre main e master.
+    func baseBranch(of repository: String) async -> String? {
+        if let head = try? await shell.git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], in: repository), head.ok,
+           await exists("refs/remotes/" + head.trimmed, in: repository) {
+            return head.trimmed
+        }
+        var found: [String] = []
+        for name in ["origin/main", "origin/master"] where await exists("refs/remotes/" + name, in: repository) { found.append(name) }
+        return found.count == 1 ? found[0] : nil
+    }
+
+    func read(_ entry: WorktreeEntry, base: String?, processesInside: Int) async -> WorktreeFacts {
+        var facts = WorktreeFacts(locked: entry.locked, baseBranch: base, processesInside: processesInside)
+        facts.branch = entry.branch
+        facts.head = entry.head
+        facts.detached = entry.detached
+        guard !entry.prunable, FileManager.default.fileExists(atPath: entry.path) else {
+            facts.missing = true
+            return facts
+        }
+        // A listagem pode ter ficado velha durante um fetch, então o HEAD é lido de novo aqui e no fim.
+        guard let start = await currentHead(entry.path), let gitDirectory = await gitDirectory(of: entry.path) else { return facts }
+        facts.head = start.commit
+        facts.branch = start.branch
+        facts.detached = start.branch == nil
+
+        // `--untracked-files` explícito: a configuração do usuário pode esconder arquivos novos.
+        async let status = shell.git(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"], in: entry.path, timeout: 30)
+        async let index = readIndex(entry.path)
+        async let strayCommits = hasStrayCommits(entry.path, gitDirectory: gitDirectory)
+
+        if let result = try? await status, result.ok {
+            let parsed = Self.parseStatus(result.text)
+            facts.looseFiles = parsed.loose
+            facts.ignoredFiles = parsed.ignored.filter(Self.isRelevantIgnored)
+        }
+        let indexFacts = await index
+        // Submódulo desativado some do índice, mas os commits dele continuam na pasta git da worktree.
+        facts.hasSubmodules = indexFacts.map { $0.submodules || FileManager.default.fileExists(atPath: gitDirectory + "/modules") }
+        facts.operationInProgress = Self.operationInProgress(gitDirectory)
+
+        if let base {
+            facts.headIsAncestorOfBase = await isAncestor(start.commit, of: base, in: entry.path)
+            if facts.headIsAncestorOfBase == false { facts.contentIsInBase = await contentIsInBase(start.commit, base: base, in: entry.path) }
+            if let branch = start.branch { facts.hasOwnCommits = await hasOwnCommits(branch, in: entry.path) }
+        }
+
+        if indexFacts?.hiddenEdits == true { facts.doubt = "tem arquivos marcados para o git ignorar mudanças" }
+        switch await strayCommits {
+        case .none: facts.doubt = facts.doubt ?? "não foi possível ler o histórico local"
+        case .some(true): facts.doubt = facts.doubt ?? "tem commits fora de qualquer branch"
+        case .some(false): break
+        }
+        // A busca percorre a pasta inteira, então só roda quando a resposta mudaria o resultado.
+        if [.dead, .doneInUse, .empty].contains(WorktreeClassifier.classify(facts).state) {
+            switch await containsRepository(entry.path) {
+            case .none: facts.doubt = "não foi possível ler todas as pastas"
+            case .some(true): facts.doubt = "tem outro repositório ou worktree dentro"
+            case .some(false): break
+            }
+        }
+        if let end = await currentHead(entry.path), end == start { return facts }
+        facts.doubt = "mudou durante a leitura"
+        return facts
+    }
+
+    static func parseStatus(_ text: String) -> (loose: Int, ignored: [String]) {
+        var loose = 0, ignored: [String] = []
+        var fields = text.split(separator: "\0", omittingEmptySubsequences: true).makeIterator()
+        while let field = fields.next() {
+            let code = field.prefix(2)
+            if code == "!!" { ignored.append(String(field.dropFirst(3))); continue }
+            loose += 1
+            // Renomeação e cópia trazem o caminho de origem no campo seguinte.
+            if code.contains("R") || code.contains("C") { _ = fields.next() }
+        }
+        return (loose, ignored)
+    }
+
+    /// Descarta só o que se recria sozinho e tem nome inconfundível. Nomes ambíguos (`out`, `dist`, `build`)
+    /// ficam na lista, porque às vezes guardam trabalho.
+    static func isRelevantIgnored(_ path: String) -> Bool {
+        let disposable: Set = [
+            "node_modules", ".next", ".nuxt", ".turbo", ".vercel", ".expo", ".gradle", ".build",
+            "venv", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "Pods", "DerivedData",
+            ".DS_Store", "next-env.d.ts", ".eslintcache",
+        ]
+        return !path.split(separator: "/").contains { disposable.contains(String($0)) } && !path.hasSuffix(".tsbuildinfo")
+    }
+
+    /// Procura outro repositório em qualquer pasta, comum ou bare, que o `git status` pode não mostrar.
+    /// Cópias que o SwiftPM e o Xcode baixam sozinhos não contam. `nil` quando alguma pasta não pôde ser lida.
+    private func containsRepository(_ root: String) async -> Bool? {
+        let downloaded = ["*/.build/checkouts", "*/.build/repositories", "*/.build/index-build/checkouts", "*/.build/index-build/repositories", "*/SourcePackages/checkouts", "*/SourcePackages/repositories"]
+        let skip = downloaded.flatMap { ["-path", $0, "-o"] }.dropLast()
+        let arguments = [root, "-mindepth", "2", "("] + skip + [")", "-prune", "-o", "(", "-name", ".git", "-o", "-type", "d", "-name", "objects", ")", "-print0"]
+        guard let found = try? await shell.run(path: "/usr/bin/find", arguments, timeout: 30), found.ok else { return nil }
+        return found.text.split(separator: "\0").contains { path in
+            path.hasSuffix("/.git") || FileManager.default.fileExists(atPath: path.dropLast("objects".count) + "HEAD")
+        }
+    }
+
+    private struct Head: Equatable { var commit: String; var branch: String? }
+
+    private func currentHead(_ path: String) async -> Head? {
+        guard let result = try? await shell.git(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"], in: path), result.ok else { return nil }
+        let lines = result.text.split(whereSeparator: \.isNewline).map(String.init)
+        guard lines.count == 2 else { return nil }
+        return Head(commit: lines[0], branch: lines[1].hasPrefix("refs/heads/") ? String(lines[1].dropFirst(11)) : nil)
+    }
+
+    /// Commits que passaram pelo HEAD desta worktree e que nenhuma ref nem histórico de branch alcança. Eles só
+    /// existem no histórico do HEAD dela, que some junto com a pasta. `nil` quando a leitura falha.
+    private func hasStrayCommits(_ path: String, gitDirectory: String) async -> Bool? {
+        // Sem o arquivo o git devolve um histórico vazio, que pareceria uma worktree sem commits soltos.
+        guard FileManager.default.fileExists(atPath: gitDirectory + "/logs/HEAD"),
+              let log = try? await shell.git(["log", "-g", "--format=%H %gs", "HEAD", "--"], in: path), log.ok,
+              let branches = try? await shell.git(["log", "-g", "--branches", "--format=%H", "--"], in: path), branches.ok else { return nil }
+        let kept = Set(branches.text.split(whereSeparator: \.isNewline).map(String.init))
+        let candidates = Set(Self.commitsToCheck(log.text)).subtracting(kept)
+        if candidates.isEmpty { return false }
+        guard candidates.count < 5000,
+              let stray = try? await shell.git(["rev-list", "--ignore-missing", "-n", "1"] + candidates.sorted() + ["--not", "--all"], in: path), stray.ok else { return nil }
+        return !stray.trimmed.isEmpty
+    }
+
+    /// Um rebase que volta para a branch deixa nela o resultado, então os passos intermediários não contam.
+    /// Com HEAD destacado o resultado só existe aqui, e todos os passos contam. As entradas vêm da mais nova para a mais antiga.
+    static func commitsToCheck(_ log: String) -> [String] {
+        var insideRebase = false
+        return log.split(whereSeparator: \.isNewline).compactMap { line in
+            let message = line.dropFirst(41), action = message.prefix { $0 != ":" }
+            if action.hasSuffix(" (finish)") || action.hasSuffix(" (abort)") {
+                insideRebase = message.contains(": returning to refs/heads/")
+            }
+            defer { if action.hasSuffix(" (start)") { insideRebase = false } }
+            let isStep = insideRebase && action.hasSuffix(")") && !action.hasPrefix("commit")
+            return isStep ? nil : String(line.prefix(40))
+        }
+    }
+
+    private func exists(_ ref: String, in directory: String) async -> Bool {
+        (try? await shell.git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], in: directory))?.ok == true
+    }
+
+    private func isAncestor(_ commit: String, of base: String, in directory: String) async -> Bool? {
+        guard let result = try? await shell.git(["merge-base", "--is-ancestor", commit, base], in: directory), !result.timedOut else { return nil }
+        return switch result.exitCode { case 0: true; case 1: false; default: nil }
+    }
+
+    /// Simula o merge: se a árvore resultante é a da própria base, a branch não acrescenta nada.
+    /// O código de saída conta, porque com conflito o comando também imprime uma árvore.
+    /// Os objetos do merge vão para uma pasta temporária, para não escrever no repositório.
+    private func contentIsInBase(_ commit: String, base: String, in directory: String) async -> Bool? {
+        guard let common = try? await shell.git(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: directory), common.ok else { return nil }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ronda-objects-\(UUID().uuidString)")
+        guard (try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)) != nil else { return nil }
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        guard let merge = try? await shell.git(["merge-tree", "--write-tree", base, commit], in: directory, environment: [
+            "GIT_OBJECT_DIRECTORY": scratch.path,
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": common.trimmed + "/objects",
+        ], timeout: 30), !merge.timedOut,
+              let tree = try? await shell.git(["rev-parse", base + "^{tree}"], in: directory), tree.ok else { return nil }
+        return switch merge.exitCode { case 0: merge.trimmed == tree.trimmed; case 1: false; default: nil }
+    }
+
+    /// Pelo histórico local da branch. Se ele já expirou, uma branch concluída aparece como vazia, que também é descartável.
+    private func hasOwnCommits(_ branch: String, in directory: String) async -> Bool {
+        guard let log = try? await shell.git(["log", "-g", "--format=%gs", "refs/heads/" + branch, "--"], in: directory), log.ok else { return false }
+        return log.text.split(whereSeparator: \.isNewline).contains { $0.hasPrefix("commit") || $0.hasPrefix("cherry-pick") }
+    }
+
+    private func readIndex(_ path: String) async -> (submodules: Bool, hiddenEdits: Bool)? {
+        guard let files = try? await shell.git(["ls-files", "-v", "--stage", "-z"], in: path), files.ok else { return nil }
+        var submodules = false, hidden = false
+        for line in files.text.split(separator: "\0") {
+            guard let tag = line.first, let name = line.split(separator: "\t", maxSplits: 1).last else { continue }
+            // Só conta submódulo baixado: o que está vazio não tem trabalho a perder.
+            if line.dropFirst(2).hasPrefix("160000 "), FileManager.default.fileExists(atPath: "\(path)/\(name)/.git") { submodules = true }
+            // `S` é skip-worktree e minúscula é assume-unchanged. No sparse checkout o arquivo nem está no disco.
+            if tag == "S" || tag.isLowercase, FileManager.default.fileExists(atPath: "\(path)/\(name)") { hidden = true }
+        }
+        return (submodules, hidden)
+    }
+
+    private func gitDirectory(of path: String) async -> String? {
+        guard let result = try? await shell.git(["rev-parse", "--absolute-git-dir"], in: path), result.ok else { return nil }
+        return result.trimmed
+    }
+
+    private static func operationInProgress(_ gitDirectory: String) -> String? {
+        let markers = [
+            ("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
+            ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"), ("BISECT_LOG", "bisect"),
+        ]
+        return markers.first { FileManager.default.fileExists(atPath: gitDirectory + "/" + $0.0) }?.1
+    }
+}

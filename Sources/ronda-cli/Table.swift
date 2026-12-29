@@ -44,16 +44,9 @@ enum Table {
         return cut + String(repeating: " ", count: width - cut.count)
     }
 
-    private static func size(_ bytes: UInt64) -> String {
-        let mb = Double(bytes) / 1_048_576
-        return mb >= 1000 ? String(format: "%.1f GB", locale: Locale(identifier: "pt_BR"), mb / 1024) : "\(Int(mb.rounded())) MB"
-    }
+    private static func size(_ bytes: UInt64) -> String { Format.size(bytes) }
 
-    private static func elapsed(_ date: Date, _ s: Snapshot) -> String {
-        let minutes = max(0, Int(s.generatedAt.timeIntervalSince(date) / 60))
-        if minutes < 60 { return "\(minutes) min" }
-        return minutes < 1440 ? "\(minutes / 60) h" : "\(minutes / 1440) d \(minutes % 1440 / 60) h"
-    }
+    private static func elapsed(_ date: Date, _ s: Snapshot) -> String { Format.elapsed(from: date, to: s.generatedAt) }
 
     private static func age(_ date: Date?, _ s: Snapshot) -> String { date.map { "no ar há \(elapsed($0, s))" } ?? "sem horário de início" }
 

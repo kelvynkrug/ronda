@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum OrphanCollector {
@@ -26,10 +27,16 @@ public enum OrphanCollector {
             .map { p in
                 Orphan(
                     pid: p.pid, name: SessionCollector.displayName(of: p), cwd: p.cwd, startedAt: p.startedAt,
-                    memoryBytes: tree.subtree(of: p.pid, excluding: ownedPids).reduce(0) { $0 + $1.memoryBytes }
+                    memoryBytes: tree.subtree(of: p.pid, excluding: ownedPids).reduce(0) { $0 + $1.memoryBytes },
+                    fingerprint: fingerprint(of: p)
                 )
             }
             .sorted { $0.memoryBytes > $1.memoryBytes }
+    }
+
+    private static func fingerprint(of process: ProcessSample) -> String {
+        let digest = SHA256.hash(data: Data(([process.path] + process.arguments).joined(separator: "\0").utf8))
+        return digest.prefix(6).map { String(format: "%02x", $0) }.joined()
     }
 
     /// O inshellisense vive junto de cada aba de terminal aberta, então não é resto de trabalho.

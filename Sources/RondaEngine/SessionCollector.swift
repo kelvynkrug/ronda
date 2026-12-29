@@ -113,6 +113,7 @@ public enum SessionCollector {
             return AgentSession(
                 pid: process.pid, agent: item.agent, cwd: process.cwd ?? file?.cwd, startedAt: process.startedAt,
                 memoryBytes: members.reduce(0) { $0 + $1.memoryBytes }, processCount: members.count,
+                cpuSeconds: members.reduce(0) { $0 + $1.cpuSeconds },
                 host: host(of: process, in: tree),
                 sessionId: file?.sessionId, name: file?.name, kind: file?.kind, status: file?.status,
                 lastActivity: file?.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }, configDir: file?.configDir

@@ -39,13 +39,17 @@ Objetivo: o app abre na barra de menu e mostra o mesmo que a CLI, com a interfac
 | 1.1 | App `MenuBarExtra` em estilo janela, tema escuro forçado, `LSUIElement` | `RondaApp.swift`, `packaging/Info.plist` | Ícone aparece sem ícone no Dock |
 | 1.2 | `Theme` com as cores do protótipo e fontes do sistema | `Theme.swift` | Nenhuma cor fora do `Theme` |
 | 1.3 | Ícone de chave com ponto de estado | `MenuBarIcon.swift` | Ponto muda entre âmbar e verde |
-| 1.4 | Fachada observável: amostra a cada 2 s com o popover aberto, uma leve por minuto fechado, varredura de worktrees ao abrir. Mantém um `docker stats` contínuo com o popover aberto e mede ociosidade por CPU entre amostras para sessões sem arquivo | `RondaEngine.swift` | Com o popover fechado, o app fica perto de 0% de CPU |
+| 1.4 | Fachada observável: amostra a cada 2 s com o popover aberto, uma leve por minuto fechado, varredura de worktrees ao abrir. Mantém um `docker stats` contínuo com o popover aberto e mede ociosidade por CPU entre amostras para sessões sem arquivo | `RondaMonitor.swift`, `Staleness.swift` | Com o popover fechado, o app fica perto de 0% de CPU |
 | 1.5 | Cabeçalho: memória em uso, pressão, selo de liberável, barra por projeto | `HeaderView.swift` | Números batem com a CLI |
-| 1.6 | Grupos e linhas com ícone, estado, peso e microbarra | `ProjectGroupView.swift`, `ItemRow.swift` | Visual confere com `prototipo.html?v=D` |
+| 1.6 | Grupos e linhas com ícone, estado, peso e microbarra | `Board.swift` (texto e ordem das linhas, testável), `ProjectGroupView.swift`, `ItemRow.swift` | Visual confere com `prototipo.html?v=D` |
 | 1.7 | Seção de órfãos, só leitura, com "manter sempre" | `OrphansView.swift` | Item silenciado não volta |
 | 1.8 | Script de build e instalação | `scripts/build-app.sh` | `--install` coloca o app em `/Applications` e abre |
 
+Medido em 29/12/2026: 0% de CPU e 26 MB com o popover fechado, 1,8% de CPU com ele aberto. Para conferir o visual sem abrir o app: `swift build && .build/debug/RondaApp --captura saida.png [--aberto]`.
+
 Pausa de classificação: depois da fase 1, usar o app alguns dias só olhando. Qualquer worktree classificada errado vira caso novo na matriz de testes de 0.7c antes de existir botão de apagar.
+
+Na pré-checagem da 2.1, contar todos os processos dentro da worktree. A varredura ignora os que têm menos de 10 s, para não confundir um `git` ou `find` de passagem com uso.
 
 Ao preencher `mergedPullRequest` na fase 2, fazer isso antes da busca por repositórios em `WorktreeFactsReader.read`. Preenchido depois, uma worktree viva viraria morta sem passar por essa busca.
 

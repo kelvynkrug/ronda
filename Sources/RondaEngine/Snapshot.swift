@@ -42,6 +42,7 @@ public struct AgentSession: Codable, Sendable, Equatable {
     public var startedAt: Date
     public var memoryBytes: UInt64
     public var processCount: Int
+    public var cpuSeconds: Double = 0
     /// Aplicativo que hospeda a sessão (Orca, Terminal), quando dá para saber.
     public var host: String?
     // Campos do arquivo de sessão do Claude: ausentes quando não há arquivo.
@@ -57,8 +58,9 @@ public struct DockerContainer: Codable, Sendable, Equatable {
     public var id: String
     public var name: String
     public var startedAt: Date?
-    public var memoryBytes: UInt64
-    public var cpuPercent: Double
+    /// `nil` quando o consumo ainda não foi lido.
+    public var memoryBytes: UInt64?
+    public var cpuPercent: Double?
 }
 
 public struct DockerStack: Codable, Sendable, Equatable {
@@ -66,8 +68,9 @@ public struct DockerStack: Codable, Sendable, Equatable {
     public var path: String?
     public var containers: [DockerContainer]
 
-    public var memoryBytes: UInt64 { containers.reduce(0) { $0 + $1.memoryBytes } }
-    public var cpuPercent: Double { containers.reduce(0) { $0 + $1.cpuPercent } }
+    public var memoryBytes: UInt64 { containers.reduce(0) { $0 + ($1.memoryBytes ?? 0) } }
+    public var cpuPercent: Double { containers.reduce(0) { $0 + ($1.cpuPercent ?? 0) } }
+    public var hasUsage: Bool { containers.contains { $0.memoryBytes != nil } }
     public var startedAt: Date? { containers.compactMap(\.startedAt).min() }
 }
 
@@ -99,4 +102,8 @@ public struct Orphan: Codable, Sendable, Equatable {
     public var cwd: String?
     public var startedAt: Date
     public var memoryBytes: UInt64
+    /// Distingue processos de mesmo nome na mesma pasta. Vem dos argumentos, então não sai no JSON.
+    var fingerprint = ""
+
+    private enum CodingKeys: String, CodingKey { case pid, name, cwd, startedAt, memoryBytes }
 }

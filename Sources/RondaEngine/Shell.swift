@@ -44,6 +44,7 @@ public struct Shell: Sendable {
             // Sem isto, um `git status` nosso disputa o index.lock com o agente que está na worktree.
             "GIT_OPTIONAL_LOCKS": "0",
             "GIT_TERMINAL_PROMPT": "0",
+            "SSH_ASKPASS_REQUIRE": "never",
             "LC_ALL": "C",
         ].merging(environment) { $1 }, timeout: timeout)
     }
@@ -60,6 +61,39 @@ public struct Shell: Sendable {
         } catch {
             await limiter.release()
             throw error
+        }
+    }
+
+    /// Linhas de um comando que não termina sozinho. Ele é encerrado quando quem lê para de ler.
+    func lines(_ tool: Tools.Name, _ arguments: [String]) -> AsyncStream<String> {
+        AsyncStream { continuation in
+            guard let path = tools.path(tool) else { return continuation.finish() }
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = arguments
+            process.environment = tools.environment
+            process.standardInput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            process.standardOutput = pipe
+            let running = RunningProcess(process)
+            continuation.onTermination = { _ in running.stop() }
+            nonisolated(unsafe) var pending = Data()
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                guard !data.isEmpty else {
+                    handle.readabilityHandler = nil
+                    return continuation.finish()
+                }
+                pending.append(data)
+                while let end = pending.firstIndex(of: 0x0A) {
+                    continuation.yield(String(decoding: pending[..<end], as: UTF8.self))
+                    pending = Data(pending[(end + 1)...])
+                }
+            }
+            do { try process.run() } catch {
+                pipe.fileHandleForReading.readabilityHandler = nil
+                continuation.finish()
+            }
         }
     }
 
@@ -111,6 +145,12 @@ public struct Shell: Sendable {
             timedOut: watchdog.fired
         )
     }
+}
+
+private final class RunningProcess: @unchecked Sendable {
+    private let process: Process
+    init(_ process: Process) { self.process = process }
+    func stop() { if process.isRunning { process.terminate() } }
 }
 
 private final class Watchdog: @unchecked Sendable {

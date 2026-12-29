@@ -10,10 +10,12 @@ public struct ProcessSample: Sendable, Equatable {
     public var cwd: String?
     public var startedAt: Date
     public var memoryBytes: UInt64
+    /// CPU consumida desde o início, para saber se o processo trabalhou entre duas amostras.
+    public var cpuSeconds: Double
 
-    public init(pid: Int32, parent: Int32, path: String, arguments: [String], cwd: String?, startedAt: Date, memoryBytes: UInt64) {
+    public init(pid: Int32, parent: Int32, path: String, arguments: [String], cwd: String?, startedAt: Date, memoryBytes: UInt64, cpuSeconds: Double = 0) {
         self.pid = pid; self.parent = parent; self.path = path; self.arguments = arguments
-        self.cwd = cwd; self.startedAt = startedAt; self.memoryBytes = memoryBytes
+        self.cwd = cwd; self.startedAt = startedAt; self.memoryBytes = memoryBytes; self.cpuSeconds = cpuSeconds
     }
 
     /// Linha de comando em palavras. Alguns programas (npm) reescrevem o título e juntam tudo em `argv[0]`.
@@ -58,9 +60,17 @@ public enum ProcessCollector {
             arguments: arguments,
             cwd: workingDirectory(of: pid),
             startedAt: Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000),
-            memoryBytes: usageOK == 0 ? usage.ri_phys_footprint : 0
+            memoryBytes: usageOK == 0 ? usage.ri_phys_footprint : 0,
+            cpuSeconds: usageOK == 0 ? Double(usage.ri_user_time + usage.ri_system_time) * secondsPerTick : 0
         )
     }
+
+    /// O kernel conta a CPU em ticks, que no Apple Silicon não são nanossegundos.
+    private static let secondsPerTick: Double = {
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        return Double(base.numer) / Double(base.denom) / 1_000_000_000
+    }()
 
     private static func workingDirectory(of pid: Int32) -> String? {
         var info = proc_vnodepathinfo()

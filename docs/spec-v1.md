@@ -60,7 +60,10 @@ Swift 6, SwiftPM puro, SwiftUI com `MenuBarExtra`, zero dependências, macOS 15 
 
 ```
 Sources/RondaEngine/     biblioteca sem UI
-  Snapshot.swift           modelo: Projeto, Sessao, Stack, Worktree
+  Snapshot.swift           modelo: Project, AgentSession, DockerStack, Worktree
+  RondaMonitor.swift       fachada observável: cadência com o popover aberto e fechado
+  Board.swift              o que cada linha mostra, em texto e ordem
+  Staleness.swift          regra de "sem uso" e do ponto do ícone
   ProcessCollector.swift   processos, memória, cwd, idade
   DockerCollector.swift    containers e uso por stack
   WorktreeCollector.swift  worktrees, estado em relação à main, tamanho
@@ -69,7 +72,7 @@ Sources/RondaEngine/     biblioteca sem UI
   History.swift            registro local das ações, com dados para retomar
   PullRequests.swift       estado do PR por branch, via gh
   Advisor.swift            chamada ao Claude com fallback para o Codex
-Sources/RondaApp/        SwiftUI: PopoverView, WorktreeSheet, AdvisorSheet, Theme, MenuBarIcon
+Sources/RondaApp/        SwiftUI: PopoverView, HeaderView, ProjectGroupView, ItemRow, OrphansView, Theme, MenuBarIcon
 Sources/ronda-cli/       `ronda snapshot --json`, para validar coletores e alimentar a IA
 Tests/RondaEngineTests/  parsers e agrupamento com fixtures
 ```
@@ -198,7 +201,7 @@ Referência visual: `prototipo/ronda.mp4` e `prototipo/prototipo.html?v=D`.
 - Sem notificações na v1. O app só fala quando é aberto.
 - Cabeçalho: memória em uso em destaque, pressão do sistema, selo com o total liberável e barra segmentada por projeto.
 - Corpo: um grupo por projeto, ordenado por peso. Cada linha tem ícone do tipo (sessão, stack, worktree, bot), título, estado com ponto colorido, peso com microbarra proporcional e uma ação.
-- Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em contorno. Item sem pendência aparece esmaecido e sem botão.
+- Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em contorno. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido e sem botão. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
 - Retorno de ação: a linha vira confirmação com o que foi liberado e um link para desfazer (subir a stack de novo, retomar a sessão, recriar a worktree), e some depois de alguns segundos.
 - Folha da worktree: caminho de volta, branch, selo de estado, arquivos separados em alterados e novos, e uma única linha de ações: "Levar para a main com IA" como principal, abrir no terminal e descartar como ícones com tooltip.
 - Conversa: fluxo único de mensagens, com cartões de ação dentro da conversa, sugestões de pergunta em um toque e campo de texto sempre visível. O rodapé do popover é o próprio campo de pergunta, com atalho ⌘K.

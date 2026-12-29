@@ -5,6 +5,12 @@ public actor FetchPolicy {
     private let shell: Shell
     private let window: TimeInterval
     private var attempts: [String: Date] = [:]
+    private var errors: [String: String] = [:]
+
+    /// Repositórios cuja última atualização falhou. O estado das worktrees deles pode estar velho.
+    var failures: [String] {
+        errors.sorted { $0.key < $1.key }.map { "fetch de \(($0.key as NSString).lastPathComponent) falhou: \($0.value)" }
+    }
 
     public init(shell: Shell, window: TimeInterval = 600) {
         self.shell = shell
@@ -19,11 +25,11 @@ public actor FetchPolicy {
         attempts[repository] = now
         do {
             let result = try await shell.git(["fetch", "--quiet", "--no-tags", "origin"], in: repository, timeout: 30)
-            if result.ok { return .fetched }
-            return .failed(result.timedOut ? "tempo esgotado" : result.errorText)
+            errors[repository] = result.ok ? nil : result.timedOut ? "tempo esgotado" : result.errorText
         } catch {
-            return .failed("\(error)")
+            errors[repository] = "\(error)"
         }
+        return errors[repository].map(Outcome.failed) ?? .fetched
     }
 
     /// O git trunca o FETCH_HEAD ao começar, então arquivo vazio indica fetch que falhou.

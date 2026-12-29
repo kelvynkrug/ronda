@@ -1,7 +1,7 @@
 import Foundation
 
 public enum DockerCollector {
-    struct ContainerRow: Decodable, Equatable {
+    struct ContainerRow: Decodable, Equatable, Sendable {
         var id: String
         var name: String
         var project: String
@@ -21,18 +21,36 @@ public enum DockerCollector {
         "supabaseDir":{{json (.Label "com.supabase.cli.workdir")}}}
         """
 
+    /// Containers no ar, sem o consumo, que é a parte lenta de ler.
+    struct Inventory: Sendable, Equatable {
+        var rows: [ContainerRow]
+        var starts: [String: Date]
+
+        func stacks(usage: [String: Usage]) -> [DockerStack] { DockerCollector.group(rows: rows, usage: usage, starts: starts) }
+    }
+
     /// `nil` quando o Docker não está instalado ou não está rodando.
-    public static func collect(shell: Shell) async -> [DockerStack]? {
+    static func inventory(shell: Shell) async -> Inventory? {
         guard let ps = try? await shell.run(.docker, ["ps", "--format", rowTemplate], timeout: 8), ps.ok else { return nil }
         let rows = parseRows(ps.text)
-        guard !rows.isEmpty else { return [] }
-        let ids = rows.map(\.id)
-        async let stats = shell.run(.docker, ["stats", "--no-stream", "--format", "{{json .}}"] + ids, timeout: 15)
-        async let inspect = shell.run(.docker, ["inspect", "--format", "{{.Id}} {{.State.StartedAt}}"] + ids, timeout: 8)
-        // Container que some no meio faz os comandos falharem, mas a saída dos demais continua válida.
-        let usage = parseStats((try? await stats)?.text ?? "")
-        let starts = parseStarts((try? await inspect)?.text ?? "")
-        return group(rows: rows, usage: usage, starts: starts)
+        guard !rows.isEmpty else { return Inventory(rows: [], starts: [:]) }
+        // Container que some no meio faz o comando falhar, mas a saída dos demais continua válida.
+        let inspect = try? await shell.run(.docker, ["inspect", "--format", "{{.Id}} {{.State.StartedAt}}"] + rows.map(\.id), timeout: 8)
+        return Inventory(rows: rows, starts: parseStarts(inspect?.text ?? ""))
+    }
+
+    static func usage(of inventory: Inventory, shell: Shell) async -> [String: Usage] {
+        guard !inventory.rows.isEmpty else { return [:] }
+        let stats = try? await shell.run(.docker, ["stats", "--no-stream", "--format", "{{json .}}"] + inventory.rows.map(\.id), timeout: 15)
+        return parseStats(stats?.text ?? "")
+    }
+
+    /// Consumo contínuo. Uma leitura avulsa leva cerca de 2 s, lenta demais para repetir com o popover aberto.
+    static func liveUsage(shell: Shell) -> AsyncStream<String> { shell.lines(.docker, ["stats", "--format", "{{json .}}"]) }
+
+    public static func collect(shell: Shell) async -> [DockerStack]? {
+        guard let inventory = await inventory(shell: shell) else { return nil }
+        return inventory.stacks(usage: await usage(of: inventory, shell: shell))
     }
 
     static func parseRows(_ text: String) -> [ContainerRow] {
@@ -86,9 +104,9 @@ public enum DockerCollector {
                     let use = usage[row.id]
                     return DockerContainer(
                         id: row.id, name: row.name, startedAt: starts[row.id],
-                        memoryBytes: use?.memoryBytes ?? 0, cpuPercent: use?.cpuPercent ?? 0
+                        memoryBytes: use?.memoryBytes, cpuPercent: use?.cpuPercent
                     )
-                }.sorted { $0.memoryBytes > $1.memoryBytes }
+                }.sorted { ($0.memoryBytes ?? 0) > ($1.memoryBytes ?? 0) }
             )
         }.sorted { $0.memoryBytes > $1.memoryBytes }
     }

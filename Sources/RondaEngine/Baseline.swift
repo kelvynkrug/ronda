@@ -10,22 +10,17 @@ public struct BaselineRecord: Codable, Sendable, Equatable {
 }
 
 public enum Baseline {
-    static let staleAfter: TimeInterval = 24 * 3600
-
     public static var defaultURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Ronda/baseline.json")
     }
 
-    /// Sessão conta pela última atividade registrada, e a sem arquivo fica de fora por não haver como saber.
-    /// Stack conta por tempo no ar, porque o Docker não informa o último uso.
     public static func record(for snapshot: Snapshot, calendar: Calendar = .current) -> BaselineRecord {
-        func stale(_ date: Date?) -> Bool { date.map { snapshot.generatedAt.timeIntervalSince($0) > staleAfter } ?? false }
         let parts = calendar.dateComponents([.year, .month, .day], from: snapshot.generatedAt)
         return BaselineRecord(
             day: String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0),
             worktrees: snapshot.projects.flatMap(\.worktrees).filter(\.state.isDisposable).count,
-            sessions: snapshot.projects.flatMap(\.sessions).filter { stale($0.lastActivity) }.count,
-            stacks: snapshot.projects.flatMap(\.stacks).filter { stale($0.startedAt) }.count
+            sessions: snapshot.projects.flatMap(\.sessions).filter { $0.isStale(at: snapshot.generatedAt) }.count,
+            stacks: snapshot.projects.flatMap(\.stacks).filter { $0.isStale(at: snapshot.generatedAt) }.count
         )
     }
 

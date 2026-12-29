@@ -1,0 +1,180 @@
+import Foundation
+import Testing
+@testable import RondaEngine
+
+private let now = Date(timeIntervalSince1970: 1_800_000_000)
+private let day: TimeInterval = 86_400
+
+private func session(_ pid: Int32, idleFor: TimeInterval? = 60, status: String? = "idle", memory: UInt64 = 100, cpu: Double = 0) -> AgentSession {
+    AgentSession(
+        pid: pid, agent: .claude, startedAt: now - 9 * day, memoryBytes: memory, processCount: 1, cpuSeconds: cpu,
+        status: status, lastActivity: idleFor.map { now - $0 }
+    )
+}
+
+private func stack(_ name: String, upFor: TimeInterval, memory: UInt64 = 100) -> DockerStack {
+    DockerStack(name: name, containers: [DockerContainer(id: "a", name: "a", startedAt: now - upFor, memoryBytes: memory, cpuPercent: 3.6)])
+}
+
+private func worktree(_ state: WorktreeState, inside: Int = 0, loose: Int = 0) -> Worktree {
+    Worktree(path: "/w/\(state)\(inside)", repository: "/p", branch: "b", state: state, looseFiles: loose, ignoredFiles: [], processesInside: inside)
+}
+
+private func snapshot(
+    at date: Date = now, pressure: SystemMemory.Pressure = .normal, _ projects: [Project], orphans: [Orphan] = [], repeated: [RepeatedCommand] = []
+) -> Snapshot {
+    Snapshot(
+        generatedAt: date, memory: SystemMemory(totalBytes: 48, usedBytes: 20, swapUsedBytes: 0, pressure: pressure),
+        projects: projects, repeatedCommands: repeated, orphans: orphans, warnings: []
+    )
+}
+
+private func project(_ name: String, sessions: [AgentSession] = [], stacks: [DockerStack] = [], worktrees: [Worktree] = []) -> Project {
+    Project(name: name, path: "/" + name, sessions: sessions, stacks: stacks, worktrees: worktrees)
+}
+
+@Suite struct BoardTests {
+    @Test func onlyPendingItemsStayVisible() {
+        let board = Board(snapshot([project(
+            "a", sessions: [session(1, idleFor: 3 * day), session(2), session(3, status: "busy")], stacks: [stack("s", upFor: 60)],
+            worktrees: [worktree(.dead), worktree(.alive), worktree(.uncommitted, loose: 2), worktree(.uncommitted, inside: 4, loose: 1), worktree(.unknown)]
+        )]))
+        #expect(board.groups[0].rows.map(\.tone) == [.live, .attention, .safe, .attention])
+        #expect(board.groups[0].quietSummary == "2 sessões e 2 worktrees sem pendência, 1 worktree sem veredito")
+        #expect(board.groups[0].rows[0].detail == "no ar há 1 min · CPU 4%")
+        #expect(board.groups[0].rows[3].detail == "sem commit · 2 arquivos soltos")
+    }
+
+    @Test func rowsKeepTheirPlaceWhileOpen() {
+        let first = Board(snapshot([project("a", sessions: [session(1, idleFor: 3 * day), session(2, idleFor: 3 * day)]), project("b", stacks: [stack("s", upFor: 60)])]))
+        let after = snapshot([
+            project("novo", stacks: [stack("n", upFor: 60)]), project("b", stacks: [stack("s", upFor: 60)]),
+            project("a", sessions: [session(2, idleFor: 3 * day), session(1, idleFor: 3 * day)]),
+        ])
+        let kept = Board(after, previous: first)
+        #expect(kept.groups.map(\.title) == ["a", "b", "novo"])
+        #expect(kept.groups[0].rows.map(\.id) == first.groups[0].rows.map(\.id))
+        #expect(Board(after).groups.map(\.title) == ["novo", "b", "a"])
+    }
+
+    @Test func keptOrphanStaysHiddenAfterRestart() {
+        func orphan(_ pid: Int32, _ cwd: String) -> Orphan { Orphan(pid: pid, name: "worker", cwd: cwd, startedAt: now - 2 * day, memoryBytes: 1) }
+        let key = Board.keepKey(of: Board(snapshot([], orphans: [orphan(1, "/p/a")])).orphans[0])
+        let board = Board(snapshot([], orphans: [orphan(99, "/p/a"), orphan(5, "/p/b")]), keeping: [key])
+        #expect(board.orphans[0].detail == "no ar há 2 d · p/b")
+        #expect(board.kept.count == 1 && board.orphans.map(\.id) == ["5|worker|/p/b|"])
+    }
+
+    /// Processos diferentes com o mesmo nome curto na mesma pasta: manter um não esconde o outro.
+    @Test func keepingOneOrphanDoesNotHideAnother() {
+        func script(_ pid: Int32, _ code: String) -> ProcessSample {
+            ProcessSample(pid: pid, parent: 1, path: "/usr/local/bin/python3", arguments: ["python3", "-c", code], cwd: "/", startedAt: now - 3 * day, memoryBytes: 1)
+        }
+        let orphans = OrphanCollector.collect(processes: [script(11, "a='sk-1'"), script(12, "b")], ownedPids: [], isInsideProject: { _ in false }, now: now)
+        let key = Board.keepKey(of: Board(snapshot([], orphans: orphans)).orphans[0])
+        #expect(!key.contains("sk-1"))
+        #expect(Board(snapshot([], orphans: orphans), keeping: [key]).orphans.count == 1)
+    }
+
+    /// Consumo que não foi lido não pode aparecer como zero.
+    @Test func unreadUsageIsNotZero() {
+        let row = DockerCollector.ContainerRow(id: "a", name: "a", project: "s", workingDir: "/a", supabaseDir: "")
+        let stacks = DockerCollector.group(rows: [row], usage: [:], starts: ["a": now - 60])
+        let shown = Board(snapshot([project("a", stacks: stacks)])).groups[0].rows[0]
+        #expect(shown.bytes == nil && shown.detail == "no ar há 1 min")
+    }
+
+    /// Sessão ocupada não é "sem uso", mas um comando esquecido há dias merece aparecer.
+    @Test func longRunningCommandIsShownButNotReclaimable() {
+        let s = snapshot([project("a", sessions: [session(1, idleFor: 2 * day, status: "shell", memory: 7)])])
+        let board = Board(s)
+        #expect(s.reclaimableBytes == 0 && Baseline.record(for: s).sessions == 0)
+        #expect(board.groups[0].rows.map(\.detail) == ["rodando um comando há 2 d"])
+    }
+
+    @Test func missingFetchIsReported() {
+        var fetched = worktree(.alive), never = worktree(.unknown)
+        fetched.lastFetch = now
+        never.lastFetch = nil
+        #expect(Board(snapshot([project("a", worktrees: [never])])).remote == .unconfirmed)
+        #expect(Board(snapshot([project("a", worktrees: [never, fetched])])).remote == .read(now))
+        #expect(Board(snapshot([])).remote == .none)
+    }
+
+    @Test func sameShortNameDoesNotCollide() {
+        let twins = [RepeatedCommand(name: "mcp", copies: 2, memoryBytes: 2, sessionPids: [1, 2]), RepeatedCommand(name: "mcp", copies: 3, memoryBytes: 1, sessionPids: [1, 2])]
+        #expect(Set(Board(snapshot([], repeated: twins)).repeated.map(\.id)).count == 2)
+    }
+
+    @Test func iconLightsUpAboveOneGigabyteOrUnderPressure() {
+        let gigabyte: UInt64 = 1_073_741_824
+        #expect(!snapshot([project("a", stacks: [stack("s", upFor: 60, memory: 5 * gigabyte)])]).needsAttention)
+        #expect(!snapshot([project("a", stacks: [stack("s", upFor: 2 * day, memory: gigabyte)])]).needsAttention)
+        #expect(snapshot([project("a", sessions: [session(1, idleFor: 2 * day, memory: 1)], stacks: [stack("s", upFor: 2 * day, memory: gigabyte)])]).needsAttention)
+        #expect(snapshot(pressure: .warning, []).needsAttention)
+    }
+
+    @Test func sessionWithoutFileFollowsItsCPU() {
+        var tracker = IdleTracker()
+        func read(after seconds: TimeInterval, cpu: Double) -> String {
+            var s = snapshot(at: now + seconds, [project("a", sessions: [session(1, idleFor: nil, status: nil, cpu: cpu)])])
+            tracker.update(&s)
+            let group = Board(s).groups[0]
+            return (group.rows + group.quiet)[0].detail
+        }
+        // Antes de ver atividade só dá para afirmar há quanto tempo está aberta.
+        #expect(read(after: 0, cpu: 500) == "aberta há 9 d")
+        #expect(read(after: 60, cpu: 500.1) == "aberta há 9 d")
+        #expect(read(after: 120, cpu: 510) == "trabalhando agora")
+        #expect(read(after: 300, cpu: 510) == "parada há 3 min")
+        // Amostra fora de ordem não conta como atividade.
+        #expect(read(after: 299, cpu: 509) != "trabalhando agora")
+        #expect(read(after: 360, cpu: 510) == "parada há 4 min")
+    }
+
+    @Test func neverActiveSessionIsIdleSinceFirstSeen() {
+        var tracker = IdleTracker()
+        for hours in [0.0, 2, 25] {
+            var s = snapshot(at: now + hours * 3600, [project("a", sessions: [session(1, idleFor: nil, status: nil, cpu: 5)])])
+            tracker.update(&s)
+            #expect(s.projects[0].sessions[0].isStale(at: s.generatedAt) == (hours == 25))
+        }
+    }
+
+    @Test func formats() {
+        #expect(Format.size(1_073_741_824 * 3 / 2) == "1,5 GB" && Format.size(5_242_880) == "5 MB")
+        #expect(Format.elapsed(from: now - 3 * day, to: now) == "3 d" && Format.elapsed(from: now - day - 7200, to: now) == "1 d 2 h")
+    }
+}
+
+@Suite struct SettledDirectoriesTests {
+    @Test func passingCommandDoesNotCountAsOpenProcess() {
+        func process(_ pid: Int32, age: TimeInterval) -> ProcessSample {
+            ProcessSample(pid: pid, parent: 1, path: "/x", arguments: [], cwd: "/w/\(pid)", startedAt: now - age, memoryBytes: 0)
+        }
+        #expect(SnapshotBuilder.settledDirectories([process(1, age: 0.2), process(2, age: 30)], now: now) == ["/w/2"])
+    }
+}
+
+@Suite struct LiveStreamTests {
+    @Test func linesArriveAndTheCommandDiesWithTheReader() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ronda-live-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fake = folder.appendingPathComponent("docker")
+        try Data("#!/bin/sh\necho $$\nprintf 'um\\nmeia'\nsleep 0.2\necho ' linha'\nexec sleep 30\n".utf8).write(to: fake)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        let shell = Shell(tools: Tools(searchPath: [folder.path, "/usr/bin", "/bin"]))
+
+        let reader = Task {
+            var lines: [String] = []
+            for await line in shell.lines(.docker, []) { lines.append(line); if lines.count == 3 { break } }
+            return lines
+        }
+        let lines = await reader.value
+        #expect(Array(lines.dropFirst()) == ["um", "meia linha"])
+        let pid = try #require(Int32(lines[0]))
+        for _ in 0..<50 where kill(pid, 0) == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(kill(pid, 0) != 0)
+    }
+}

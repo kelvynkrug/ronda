@@ -20,6 +20,8 @@ struct WorktreeActions: Sendable {
     let shell: Shell
     /// Onde ficam as cópias dos registros.
     let registries: URL
+    /// Onde ficam os arquivos descartados.
+    var discards: URL { registries.deletingLastPathComponent().appendingPathComponent("descartes") }
     var pullRequests: PullRequests?
     /// Tempo para um comando de passagem sair da pasta.
     var patience: Double = 3
@@ -41,14 +43,7 @@ struct WorktreeActions: Sendable {
               let entry = WorktreeCollector.parseList(list.text).dropFirst().first(where: { Self.isSame($0.path, shown.path) }) else {
             throw ActionError("a worktree não está mais no repositório")
         }
-        // Docker parado não tem container no ar. Docker travado pode ter, e aí não dá para saber.
-        if let ps = try? await shell.run(.docker, ["ps", "-q"], timeout: dockerTimeout), ps.timedOut { throw ActionError("o Docker não respondeu, e uma stack pode estar usando a pasta") }
-        if let stack = await DockerCollector.inventory(shell: shell)?.stacks(usage: [:]).first(where: { stack in
-            !closing.stacks.contains { $0.name == stack.name } && stack.path.map { isInside($0, shown.path) } == true
-        }) {
-            throw ActionError("a stack \(stack.name) usa esta pasta")
-        }
-        if let program = await openProgram(shown.path, patience: patience, closing: closing.sessions) { throw ActionError("há processo aberto nela: \(program)") }
+        try await ensureNobodyInside(shown.path, closing: closing)
 
         var current = entry
         current.path = shown.path
@@ -64,6 +59,18 @@ struct WorktreeActions: Sendable {
             registryName: (directory.trimmed as NSString).lastPathComponent, registryBackup: registries.appendingPathComponent(UUID().uuidString).path,
             fileNumber: Self.fileNumber(shown.path)
         )
+    }
+
+    /// Recusa a pasta que uma stack ou um programa está usando.
+    func ensureNobodyInside(_ path: String, closing: (sessions: [AgentSession], stacks: [DockerStack]) = ([], [])) async throws {
+        // Docker parado não tem container no ar. Docker travado pode ter, e aí não dá para saber.
+        if let ps = try? await shell.run(.docker, ["ps", "-q"], timeout: dockerTimeout), ps.timedOut { throw ActionError("o Docker não respondeu, e uma stack pode estar usando a pasta") }
+        if let stack = await DockerCollector.inventory(shell: shell)?.stacks(usage: [:]).first(where: { stack in
+            !closing.stacks.contains { $0.name == stack.name } && stack.path.map { isInside($0, path) } == true
+        }) {
+            throw ActionError("a stack \(stack.name) usa esta pasta")
+        }
+        if let program = await openProgram(path, patience: patience, closing: closing.sessions) { throw ActionError("há processo aberto nela: \(program)") }
     }
 
     /// `save` grava cada etapa no histórico, para dar para voltar mesmo que o app caia no meio.

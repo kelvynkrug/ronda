@@ -31,10 +31,10 @@ struct HistoryView: View {
             HStack(spacing: 10) {
                 RowIcon(name: entry.icon, color: entry.state == .failed ? Theme.coral : Theme.mudo)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.title).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
-                    Text(detail(entry)).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).truncationMode(.tail)
+                    Text(entry.title).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(detail(entry)).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
-                .lineLimit(1)
+                .padding(.vertical, 6)
                 Spacer(minLength: 4)
                 if entry.canUndo, let label = entry.undo.label {
                     Button(label) { monitor.undo(entry, on: id) }
@@ -43,7 +43,7 @@ struct HistoryView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .opacity(entry.state == .undone ? 0.7 : 1)
             .help("\(entry.title)\n\(detail(entry))\n\(entry.date.formatted(date: .abbreviated, time: .shortened))")
         }
@@ -65,6 +65,7 @@ private extension HistoryEntry {
         switch undo {
         case .startStack: "shippingbox"
         case .restoreWorktree: "arrow.triangle.branch"
+        case .restoreFiles: "doc.on.doc"
         case .openApp: "macwindow"
         case .resumeSession, .none: "terminal"
         }

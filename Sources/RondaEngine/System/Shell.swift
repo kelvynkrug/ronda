@@ -31,14 +31,14 @@ public struct Shell: Sendable {
 
     public func run(
         _ tool: Tools.Name, _ arguments: [String], cwd: String? = nil,
-        environment: [String: String] = [:], timeout: TimeInterval = 15
+        environment: [String: String] = [:], timeout: TimeInterval = 15, input: Data? = nil
     ) async throws -> CommandResult {
         guard let path = tools.path(tool) else { throw ShellError.toolNotFound(tool.rawValue) }
-        return try await run(path: path, arguments, cwd: cwd, environment: environment, timeout: timeout)
+        return try await run(path: path, arguments, cwd: cwd, environment: environment, timeout: timeout, input: input)
     }
 
     public func git(
-        _ arguments: [String], in directory: String, environment: [String: String] = [:], timeout: TimeInterval = 15
+        _ arguments: [String], in directory: String, environment: [String: String] = [:], timeout: TimeInterval = 15, input: Data? = nil
     ) async throws -> CommandResult {
         try await run(.git, ["-C", directory] + arguments, environment: [
             // Sem isto, um `git status` nosso disputa o index.lock com o agente que está na worktree.
@@ -46,16 +46,16 @@ public struct Shell: Sendable {
             "GIT_TERMINAL_PROMPT": "0",
             "SSH_ASKPASS_REQUIRE": "never",
             "LC_ALL": "C",
-        ].merging(environment) { $1 }, timeout: timeout)
+        ].merging(environment) { $1 }, timeout: timeout, input: input)
     }
 
     public func run(
         path: String, _ arguments: [String], cwd: String? = nil,
-        environment: [String: String] = [:], timeout: TimeInterval = 15
+        environment: [String: String] = [:], timeout: TimeInterval = 15, input: Data? = nil
     ) async throws -> CommandResult {
         await limiter.acquire()
         do {
-            let result = try await launch(path: path, arguments, cwd: cwd, environment: environment, timeout: timeout)
+            let result = try await launch(path: path, arguments, cwd: cwd, environment: environment, timeout: timeout, input: input)
             await limiter.release()
             return result
         } catch {
@@ -70,7 +70,7 @@ public struct Shell: Sendable {
         try Task.checkCancellation()
         guard let path = tools.path(tool) else { throw ShellError.toolNotFound(tool.rawValue) }
         let kept = tools.environment.filter { ["HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "SHELL"].contains($0.key) }
-        return try await launch(path: path, arguments, cwd: cwd, environment: kept, timeout: timeout, input: Data(input.utf8))
+        return try await launch(path: path, arguments, cwd: cwd, environment: kept, timeout: timeout, input: Data(input.utf8), isAgent: true)
     }
 
     /// Linhas de um comando que não termina sozinho. Ele é encerrado quando quem lê para de ler.
@@ -108,7 +108,7 @@ public struct Shell: Sendable {
 
     private func launch(
         path: String, _ arguments: [String], cwd: String?,
-        environment: [String: String], timeout: TimeInterval, input: Data? = nil
+        environment: [String: String], timeout: TimeInterval, input: Data? = nil, isAgent: Bool = false
     ) async throws -> CommandResult {
         // Saída em arquivo, e não em pipe: um neto que herde o pipe seguraria a leitura depois do timeout.
         let base = temporaryDirectory.appendingPathComponent("ronda-\(UUID().uuidString)")
@@ -126,8 +126,8 @@ public struct Shell: Sendable {
         var env = tools.environment
         for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"] { env[key] = nil }
         env.merge(environment) { $1 }
-        // Com `input`, o ambiente é só o que foi passado.
-        process.environment = input == nil ? env : environment
+        // Para um agente, o ambiente é só o que foi passado.
+        process.environment = isAgent ? environment : env
         let feed = input.map { _ in Pipe() }
         process.standardInput = feed ?? FileHandle.nullDevice
         let out = try FileHandle(forWritingTo: outURL), err = try FileHandle(forWritingTo: errURL)
@@ -153,7 +153,7 @@ public struct Shell: Sendable {
             }
         } onCancel: {
             // Os outros comandos seguem até o fim: trocar o ritmo de leitura não pode cortar um `git fetch` no meio.
-            if input != nil { watchdog.stop() }
+            if isAgent { watchdog.stop() }
         }
         // Falha aqui precisa aparecer: saída vazia de um `git status` seria lida como worktree limpa.
         return CommandResult(

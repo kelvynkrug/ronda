@@ -2,7 +2,7 @@ import RondaEngine
 import SwiftUI
 
 struct PopoverView: View {
-    enum Screen { case list, history, conversation }
+    enum Screen { case list, history, conversation, worktree }
 
     let monitor: RondaMonitor
     let conversation: Conversation
@@ -18,10 +18,14 @@ struct PopoverView: View {
     /// A mesma em todas as telas: a janela da barra de menu não encolhe junto com o conteúdo, e o que sobra dela fica transparente.
     private static var availableHeight: CGFloat { max(440, min(760, (NSScreen.main?.visibleFrame.height ?? 800) - 24)) }
 
+    /// A folha cobre a lista ou a conversa de onde foi aberta, e ao fechar volta para lá.
+    private var shown: Screen { monitor.review == nil ? screen : .worktree }
+
     var body: some View {
         VStack(spacing: 0) {
             if let board = monitor.board {
-                switch screen {
+                switch shown {
+                case .worktree: if let review = monitor.review { WorktreeHeader(monitor: monitor, review: review) }
                 case .history: HistoryHeader { screen = .list }
                 case .conversation: ConversationHeader(conversation: conversation) { screen = .list }
                 case .list:
@@ -30,7 +34,8 @@ struct PopoverView: View {
                 }
                 ScrollViewReader { scroll in
                     ScrollView {
-                        switch screen {
+                        switch shown {
+                        case .worktree: if let review = monitor.review { WorktreeSheet(monitor: monitor, review: review) }
                         case .list: content(board)
                         case .history: HistoryView(monitor: monitor)
                         case .conversation: ConversationView(monitor: monitor, conversation: conversation)
@@ -39,7 +44,7 @@ struct PopoverView: View {
                     .onChange(of: conversation.turns.last, initial: true) { show(conversation.turns.last, scroll) }
                 }
                 // Cada tela começa na sua posição.
-                .id(screen)
+                .id(shown)
                 .frame(maxHeight: .infinity)
                 .scrollBounceBehavior(.basedOnSize)
                 // A barra fixa do sistema tiraria os pesos do alinhamento; o esmaecido avisa que há mais.
@@ -51,7 +56,8 @@ struct PopoverView: View {
                     }
                 }
                 .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 4 } action: { hasMoreBelow = $1 }
-                switch screen {
+                switch shown {
+                case .worktree: if let review = monitor.review { WorktreeActionBar(monitor: monitor, review: review) }
                 case .list: AskBar(conversation: conversation) { screen = .conversation }
                 case .conversation: AskField(conversation: conversation)
                 case .history: EmptyView()
@@ -71,7 +77,7 @@ struct PopoverView: View {
 
     /// Traz a última pergunta para o topo, com a resposta logo abaixo: uma resposta longa se lê do começo.
     private func show(_ turn: Conversation.Turn?, _ scroll: ScrollViewProxy) {
-        guard screen == .conversation, let turn else { return }
+        guard shown == .conversation, let turn else { return }
         DispatchQueue.main.async { scroll.scrollTo(turn.id, anchor: .top) }
     }
 

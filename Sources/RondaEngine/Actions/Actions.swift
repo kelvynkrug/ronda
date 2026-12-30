@@ -6,6 +6,10 @@ enum ActionTarget: Sendable, Equatable {
     case session(AgentSession)
     case worktree(Worktree)
     case app(MachineApp)
+    /// Descartar os arquivos soltos, como estavam na folha.
+    case files(Worktree, LooseWork)
+    /// Abrir uma sessão que leva o trabalho para a main.
+    case mainline(Worktree, LooseWork, ClaudeAccount, isAccountKnown: Bool)
 }
 
 /// Conduz cada ação: confere o estado, grava no histórico com os dados para desfazer, executa e registra o fim.
@@ -57,6 +61,27 @@ struct Actions: Sendable {
                 await progress("Movendo para a Lixeira")
                 try await worktrees.trash(plan) { try await save(.restoreWorktree($0)) }
             }
+        case .files(let shown, let work):
+            await progress("Conferindo de novo")
+            let plan = try await worktrees.checkDiscard(shown, work, accepted: accepted)
+            let title = shown.branch ?? (shown.path as NSString).lastPathComponent, count = plan.item.count
+            let detail = Format.count(count, "arquivo descartado", "arquivos descartados") + " · cópia guardada"
+            return try await record(HistoryEntry(title: title, detail: detail, undo: .restoreFiles(plan.item))) { _ in
+                await progress("Guardando a cópia e descartando")
+                try await worktrees.discard(plan)
+            }
+        case .mainline(let shown, let work, let account, let isAccountKnown):
+            // A folha pode ter ficado aberta, e o pedido se apresenta como o que acabou de ser verificado.
+            guard let fresh = await LooseWorkReader(shell: worktrees.shell).read(shown.path, base: work.base, siblings: work.siblings) else { throw ActionError("não foi possível ler todos os arquivos") }
+            guard let head = await WorktreeFactsReader(shell: worktrees.shell).currentHead(shown.path) else { throw ActionError("não foi possível ler o git") }
+            guard head.commit == shown.head, head.branch == shown.branch else { throw ActionError("a branch mudou, confira de novo") }
+            if let question = try Self.startingQuestion(sessions.open(in: shown.path), account, isAccountKnown: isAccountKnown), question != accepted {
+                throw ActionError(question, needsConfirmation: true)
+            }
+            await progress("Abrindo a sessão")
+            let detail = try await sessions.start(Mainline.request(shown, fresh), in: shown.path, account: account)
+            // Nada foi mudado nem encerrado, então não entra no histórico.
+            return HistoryEntry(title: shown.branch ?? "", detail: detail, undo: .none)
         case .app(let shown):
             let current = try await apps.check(shown, accepted: accepted)
             await progress(current.isDocker ? "Parando os containers e o Docker" : "Pedindo para sair")
@@ -64,6 +89,15 @@ struct Actions: Sendable {
                 try await apps.quit(current)
             }
         }
+    }
+
+    /// Uma sessão que já está ali pode estar mexendo nos mesmos arquivos.
+    private static func startingQuestion(_ open: [AgentSession], _ account: ClaudeAccount, isAccountKnown: Bool) throws -> String? {
+        if let busy = open.first(where: \.isRunning) { throw ActionError("\(busy.displayName) está trabalhando nela agora. Peça por lá") }
+        var parts: [String] = []
+        if !open.isEmpty { parts.append(open.count == 1 ? "\(open[0].displayName) já está aberta nela" : "Já há \(open.count) sessões abertas nela") }
+        if !isAccountKnown { parts.append("Não há conversa anterior neste projeto para saber a conta") }
+        return parts.isEmpty ? nil : parts.joined(separator: ". ") + ". Abrir na conta \(account.name)?"
     }
 
     func undo(_ entry: HistoryEntry) async throws -> String {
@@ -88,6 +122,7 @@ struct Actions: Sendable {
         case .startStack(let containers): try await stacks.start(containers); return "Stack no ar de novo"
         case .resumeSession(let ticket): try await sessions.resume(ticket); return "Conversa aberta de novo"
         case .restoreWorktree(let trashed): try await worktrees.restore(trashed); return "Worktree restaurada"
+        case .restoreFiles(let item): try await worktrees.putBack(item); return Format.count(item.count, "arquivo", "arquivos") + " de volta"
         case .openApp(let path): try await apps.open(path); return "App aberto de novo"
         case .none: throw ActionError("esta ação não tem volta")
         }
@@ -126,7 +161,7 @@ struct Actions: Sendable {
 }
 
 /// A ação parou, mas tudo ficou como estava. Não há o que guardar no histórico.
-struct NothingChanged: Error { var message: String }
+struct NothingChanged: Error, Equatable { var message: String }
 
 /// Motivo pelo qual uma ação não foi feita, em texto pronto para a linha.
 public struct ActionError: Error, Equatable {

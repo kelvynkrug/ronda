@@ -28,6 +28,12 @@ import SwiftUI
             }
             // Aciona a linha pelo título, só quando a ação dela é uma explicação.
             if let title = option("--ver"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title }), case .explain? = row.action?.effect { monitor.act(on: row.id) }
+            // Só abre a folha. `--descartar` mostra a pergunta, sem confirmar.
+            if let title = option("--folha"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title }), row.action?.effect == .review {
+                monitor.act(on: row.id)
+                while monitor.review?.reading == .loading { try? await Task.sleep(for: .milliseconds(50)) }
+                if CommandLine.arguments.contains("--descartar") { monitor.discardReviewed() }
+            }
             let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: expanded ? 2600 : 760, showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init)))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)

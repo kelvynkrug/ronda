@@ -279,12 +279,12 @@ private actor Heard {
         monitor.act(on: id)
         #expect(monitor.activities[id] == .confirming("Vão junto arquivos fora do git: .env. Apagar?"))
         monitor.dismiss(id)
-        // O que deixou de poder sair, ou sumiu, não é tocado: com trabalho dentro, a pasta só é mostrada.
+        // O que deixou de poder sair, ou sumiu, não é tocado: em uso, a pasta só é mostrada.
         var shown: [String] = []
         monitor.reveal = { shown.append($0); return true }
-        monitor.present(snapshot([], [worktree("feat/a", .alive)]))
+        monitor.present(snapshot([], [worktree("feat/a", .doneInUse)]))
         monitor.act(on: id)
-        #expect(monitor.activities[id] == nil && shown == [worktree("feat/a", .alive).path])
+        #expect(monitor.activities[id] == nil && shown == [worktree("feat/a", .doneInUse).path])
         monitor.present(snapshot())
         monitor.act(on: id)
         #expect(monitor.activities[id] == .failed("o item não existe mais"))

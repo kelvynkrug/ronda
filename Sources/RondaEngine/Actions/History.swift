@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// O que foi feito e o que é preciso para voltar atrás.
@@ -21,6 +22,7 @@ public struct HistoryEntry: Codable, Sendable, Equatable, Identifiable {
     public var project: String? {
         switch undo {
         case .restoreWorktree(let item): (item.repository as NSString).lastPathComponent
+        case .restoreFiles(let item): (item.repository as NSString).lastPathComponent
         case .resumeSession(let ticket): (ticket.cwd as NSString).lastPathComponent
         case .startStack, .openApp, .none: nil
         }
@@ -34,6 +36,7 @@ public enum Undo: Codable, Sendable, Equatable {
     case startStack(containers: [String])
     case resumeSession(SessionTicket)
     case restoreWorktree(TrashedWorktree)
+    case restoreFiles(DiscardedWork)
     case openApp(path: String)
     case none
 
@@ -41,7 +44,7 @@ public enum Undo: Codable, Sendable, Equatable {
         switch self {
         case .startStack: "Subindo de novo"
         case .resumeSession: "Abrindo a conversa"
-        case .restoreWorktree: "Trazendo de volta"
+        case .restoreWorktree, .restoreFiles: "Trazendo de volta"
         case .openApp: "Abrindo"
         case .none: ""
         }
@@ -51,11 +54,30 @@ public enum Undo: Codable, Sendable, Equatable {
         switch self {
         case .startStack: "Subir de novo"
         case .resumeSession: "Retomar"
-        case .restoreWorktree: "Restaurar"
+        case .restoreWorktree, .restoreFiles: "Restaurar"
         case .openApp: "Abrir de novo"
         case .none: nil
         }
     }
+}
+
+/// O descritor fica aberto até o fim da operação, sem passar para os filhos.
+func acquireLock(_ path: String, waiting: Bool) throws -> Int32 {
+    let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    while flock(fd, waiting ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+        let code = errno
+        if code == EINTR { continue }
+        close(fd)
+        if code == EWOULDBLOCK { throw ActionError("a ação ainda está em curso") }
+        throw POSIXError(.init(rawValue: code) ?? .EIO)
+    }
+    return fd
+}
+
+func releaseLock(_ fd: Int32) {
+    flock(fd, LOCK_UN)
+    close(fd)
 }
 
 /// Registro local em JSON, legível só pelo usuário.
@@ -69,7 +91,12 @@ public actor History {
     /// Ações sendo desfeitas agora. A mesma aparece na linha do item e no histórico.
     private var undoing: Set<UUID> = []
 
-    public init(directory: URL = History.defaultDirectory) { self.directory = directory }
+    private let trash: @Sendable (URL) throws -> Void
+
+    public init(directory: URL = History.defaultDirectory, trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
+        self.directory = directory
+        self.trash = trash
+    }
 
     /// Da mais nova para a mais antiga. Sempre do disco: outra Ronda aberta também grava aqui.
     public func entries() throws -> [HistoryEntry] {
@@ -78,21 +105,38 @@ public actor History {
         return try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: file))
     }
 
-    func add(_ entry: HistoryEntry) throws { try save([entry] + entries()) }
+    private func edit(_ change: ([HistoryEntry]) -> [HistoryEntry]?) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let updated: [HistoryEntry]
+        do {
+            let fd = try acquireLock(directory.appendingPathComponent("historico.lock").path, waiting: true)
+            defer { releaseLock(fd) }
+            guard let changed = change(try entries()) else { return }
+            updated = changed
+            try save(updated)
+        }
+        prune(updated.dropFirst(Self.limit))
+    }
 
-    func update(_ entry: HistoryEntry) throws { try save(entries().map { $0.id == entry.id ? entry : $0 }) }
+    func add(_ entry: HistoryEntry) throws { try edit { [entry] + $0 } }
 
-    /// Ao abrir o app nada está em curso, então o que ficou `running` parou no meio.
+    func update(_ entry: HistoryEntry) throws { try edit { all in all.map { $0.id == entry.id ? entry : $0 } } }
+
     func closeInterrupted() throws {
-        let all = try entries()
-        guard all.contains(where: { $0.state == .running }) else { return }
-        try save(all.map { entry in
-            guard entry.state == .running else { return entry }
-            var entry = entry
-            entry.state = .failed
-            entry.detail = "interrompida no meio"
-            return entry
-        })
+        try edit { all in
+            guard all.contains(where: { $0.state == .running }) else { return nil }
+            return all.map { entry in
+                guard entry.state == .running else { return entry }
+                if case .restoreFiles(let item) = entry.undo, FileManager.default.fileExists(atPath: item.folder) {
+                    guard let fd = try? acquireLock(item.folder + "/acao.lock", waiting: false) else { return entry }
+                    releaseLock(fd)
+                }
+                var entry = entry
+                entry.state = .failed
+                entry.detail = "interrompida no meio"
+                return entry
+            }
+        }
     }
 
     /// Reserva a ação para desfazer, relida do disco. Quem chama devolve com `endUndo`.
@@ -105,15 +149,26 @@ public actor History {
 
     func endUndo(_ id: UUID) { undoing.remove(id) }
 
-    func remove(_ id: UUID) throws { try save(entries().filter { $0.id != id }) }
+    func remove(_ id: UUID) throws { try edit { all in all.filter { $0.id != id } } }
 
     private func save(_ entries: [HistoryEntry]) throws {
         let kept = Array(entries.prefix(Self.limit)), manager = FileManager.default
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(kept).write(to: file, options: .atomic)
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        for case .restoreWorktree(let old) in entries.dropFirst(Self.limit).map(\.undo) { try? manager.removeItem(atPath: old.registryBackup) }
+    }
+
+    private func prune(_ expired: ArraySlice<HistoryEntry>) {
+        for old in expired {
+            switch old.undo {
+            case .restoreWorktree(let item): try? FileManager.default.removeItem(atPath: item.registryBackup)
+            case .restoreFiles(let item):
+                guard let fd = try? acquireLock(item.folder + "/acao.lock", waiting: false) else { continue }
+                defer { releaseLock(fd) }
+                try? trash(URL(fileURLWithPath: item.folder))
+            case .startStack, .resumeSession, .openApp, .none: break
+            }
+        }
     }
 }

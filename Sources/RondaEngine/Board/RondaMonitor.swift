@@ -8,13 +8,18 @@ public final class RondaMonitor {
     public private(set) var isScanning = false
     /// Ações em curso ou recém-terminadas, pela linha em que aparecem.
     public private(set) var activities: [String: Activity] = [:]
-    /// Registro da última ação concluída em cada linha. Fica depois que o retorno sai da tela.
     /// Mostra no Finder. `false` quando a pasta não existe.
     @ObservationIgnored var reveal: @MainActor (String) -> Bool = {
         guard FileManager.default.fileExists(atPath: $0) else { return false }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: $0)])
         return true
     }
+    /// Pastas de configuração das contas do Claude.
+    @ObservationIgnored var accountFolders: @MainActor () -> [String] = { SessionCollector.defaultConfigDirs() }
+    /// Worktree aberta na folha.
+    public private(set) var review: Review?
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    /// Registro da última ação concluída em cada linha. Fica depois que o retorno sai da tela.
     private var settled: [String: HistoryEntry.ID] = [:]
     /// Como terminou cada lote, para quem o pediu fora da lista.
     private var ended: [String: Batch.Phase] = [:]
@@ -99,6 +104,7 @@ public final class RondaMonitor {
         guard loops.isEmpty else { return }
         run(open: false)
         Task {
+            actions.sessions.removeOldFiles()
             try? await actions.history.closeInterrupted()
             await readHistory()
         }
@@ -152,6 +158,7 @@ public final class RondaMonitor {
         let wasBlind = arrangement.order == .cpu && snapshot?.load.cpuPercent == nil
         snapshot = fresh
         redraw(keepingOrder: !wasBlind)
+        followReview()
         for gauge in board?.gauges ?? [] {
             guard let percent = gauge.percent else { continue }
             trends[gauge.kind] = (trends[gauge.kind] ?? []).filter { fresh.generatedAt.timeIntervalSince($0.at) < Self.trendWindow } + [Reading(at: fresh.generatedAt, percent: percent)]
@@ -183,6 +190,7 @@ public final class RondaMonitor {
         switch action.effect {
         case .explain(let text): return finish(.note(text), on: id, after: 60)
         case .reveal(let path): return reveal(path) ? () : finish(.failed("a pasta não existe mais"), on: id)
+        case .review: return review(id)
         case .end: break
         }
         guard let target = snapshot.target(of: row) else { return finish(.failed("o item não existe mais"), on: id) }
@@ -210,6 +218,88 @@ public final class RondaMonitor {
         for _ in 0..<60 where isScanning && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
         await sample()
         return snapshot
+    }
+
+    // MARK: folha da worktree
+
+    private func worktree(_ id: String) -> Worktree? { snapshot?.projects.lazy.flatMap(\.worktrees).first { Board.rowId($0) == id } }
+
+    private func review(_ id: String) {
+        guard let worktree = worktree(id), FileManager.default.fileExists(atPath: worktree.path) else { return finish(.failed("a pasta não existe mais"), on: id) }
+        let accounts = accountFolders().map(ClaudeAccount.init)
+        let known = ClaudeAccount.last(in: [worktree.path, worktree.repository], among: accounts)
+        let usual = accounts.first { $0.name == "padrão" } ?? ClaudeAccount(configDir: NSHomeDirectory() + "/.claude")
+        review = Review(worktree: worktree, accounts: accounts, account: known ?? usual, isAccountKnown: known != nil)
+        readReview()
+    }
+
+    public func closeReview() {
+        if let review { dismiss(review.activity) }
+        review = nil
+    }
+
+    public func choose(_ account: ClaudeAccount) {
+        review?.account = account
+        review?.isAccountKnown = true
+        // A pergunta aberta falava da conta anterior.
+        if let review { dismiss(review.activity) }
+    }
+
+    public func discardReviewed() {
+        guard let review, let work = review.work else { return }
+        guard activities[review.activity]?.isBusy != true else { return }
+        ask(work.discardQuestion, .files(review.worktree, work), on: review.activity)
+    }
+
+    public func takeReviewedToMain() {
+        guard let review, let work = review.work else { return }
+        perform(.mainline(review.worktree, work, review.account, isAccountKnown: review.isAccountKnown), accepted: nil, on: review.activity)
+    }
+
+    /// Texto do botão que confirma a pergunta aberta na folha.
+    public func confirmTitle(_ id: String) -> String? {
+        switch questions[id]?.target {
+        case .files: "Descartar"
+        case .mainline: "Abrir"
+        default: nil
+        }
+    }
+
+    public func openTerminal() {
+        guard let review else { return }
+        Task { do { try await actions.sessions.openTerminal(in: review.worktree.path) } catch { warn(Self.failure(error), on: review.activity) } }
+    }
+
+    /// Aviso da folha que o causou. Não passa por cima de uma ação em curso, que manteria os botões travados, nem de uma pergunta.
+    private func warn(_ activity: Activity, on id: String) {
+        guard review?.activity == id, activities[id]?.isBusy != true, questions[id] == nil else { return }
+        finish(activity, on: id)
+    }
+
+    /// Mostra no Finder a pasta da folha ou um arquivo dela.
+    public func revealReviewed(_ file: String? = nil) {
+        guard let review else { return }
+        if !reveal(review.worktree.path + (file.map { "/" + $0 } ?? "")) { warn(.failed("não está mais lá"), on: review.activity) }
+    }
+
+    private func followReview() {
+        guard let review else { return }
+        if let fresh = worktree(review.row) { self.review?.worktree = fresh } else if !FileManager.default.fileExists(atPath: review.worktree.path) { closeReview() }
+    }
+
+    private func readReview() {
+        guard let review else { return }
+        let path = review.worktree.path, repository = review.worktree.repository, shell = builder.shell
+        let others = (scan?.worktrees ?? snapshot?.projects.flatMap(\.worktrees) ?? []).filter { $0.repository == repository && $0.path != path }
+        let siblings = [LooseWork.Sibling(name: nil, path: repository)] + others.map { .init(name: $0.branch ?? ($0.path as NSString).lastPathComponent, path: $0.path) }
+        reading?.cancel()
+        reading = Task {
+            let base = await WorktreeFactsReader(shell: shell).baseBranch(of: repository)
+            let work = await LooseWorkReader(shell: shell).read(path, base: base, siblings: siblings)
+            // Outra folha pode ter sido aberta, ou uma leitura mais nova pedida.
+            guard !Task.isCancelled, self.review?.worktree.path == path else { return }
+            self.review?.reading = work.map(Review.Reading.ready) ?? .failed
+        }
     }
 
     private func ask(_ question: String, _ target: ActionTarget, on id: String) {
@@ -372,7 +462,7 @@ public final class RondaMonitor {
         case .startStack: await readDocker()
         case .openApp(let path) where path.hasSuffix("/Docker.app"): await readDocker()
         case .resumeSession, .openApp, .some(.none): break
-        case .restoreWorktree, nil: await scanWorktrees()
+        case .restoreWorktree, .restoreFiles, nil: await scanWorktrees()
         }
         await sample()
     }
@@ -387,6 +477,8 @@ public final class RondaMonitor {
             scan = await builder.scan()
         } while needsRescan
         isScanning = false
+        // A main ou outra worktree podem ter mudado sem que esta mude.
+        readReview()
     }
 
     /// Mostra logo o que já se sabe e só refaz a varredura se o `origin` foi consultado, com sucesso ou não.

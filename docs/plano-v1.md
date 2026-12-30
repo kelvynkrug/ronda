@@ -164,10 +164,10 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 
 | # | Tarefa | Arquivos | Pronto quando |
 |---|---|---|---|
-| 5.1 | Folha da worktree: arquivos alterados e novos, diffstat, ações em uma linha | `WorktreeSheet.swift` | Confere com o protótipo |
-| 5.2 | Pedido de plano em modo somente leitura, rodando na worktree | `MainlinePlanner.swift` | Plano real para uma worktree de teste, sem nenhum arquivo alterado |
-| 5.3 | Aprovar abre sessão de agente na worktree com o plano como pedido | `MainlinePlanner.swift` | Sessão abre no lugar certo com o texto certo |
-| 5.4 | Descartar com lista de arquivos e confirmação, salvando antes um patch e os arquivos novos no histórico | `WorktreeActions.swift` | Teste em repositório temporário: o patch reaplica o que foi descartado |
+| 5.1 | Folha da worktree: onde está cada arquivo solto, commits fora da main e ações em uma linha | `WorktreeSheet.swift`, `LooseWork.swift`, `Review.swift` | Leitura em repositório temporário e captura com dados reais |
+| 5.2 | Diagnóstico local vira o pedido, com a conta certa | `Mainline.swift` | Nome de arquivo não vira instrução nem comando |
+| 5.3 | Abrir sessão em modo de plano na worktree | `SessionActions.swift` | Pasta e texto certos, com `orca` e `claude` de mentira |
+| 5.4 | Descartar com confirmação, guardando os arquivos, e restaurar pelo histórico | `DiscardActions.swift` | Teste em repositório temporário: tudo volta igual, inclusive após falha no meio |
 
 ## Revisão
 

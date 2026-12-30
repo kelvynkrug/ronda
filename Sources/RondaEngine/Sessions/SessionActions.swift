@@ -17,6 +17,11 @@ struct SessionActions: Sendable {
     /// Pasta dos arquivos `.command` abertos no Terminal.
     var scripts: URL = History.defaultDirectory.appendingPathComponent("retomar")
 
+    /// Abre um app do Mac, com ou sem arquivo. `false` quando ele não abriu.
+    var launch: @Sendable (_ app: String, _ file: String?) async -> Bool = { app, file in
+        (try? await Shell().run(path: "/usr/bin/open", ["-a", app] + (file.map { [$0] } ?? [])))?.ok == true
+    }
+
     private func sessions(_ processes: [ProcessSample]) -> [AgentSession] {
         SessionCollector.collect(processes: processes, files: SessionCollector.readFiles(configDirs: configDirs())).sessions
     }
@@ -78,24 +83,79 @@ struct SessionActions: Sendable {
         let isInOrca = ticket.host == nil || ticket.host == "Orca"
         if !(isInOrca ? await openInOrca(command, cwd: ticket.cwd) : false) { try await openInTerminal(command, script) }
         // O terminal abrir não garante a conversa: a volta só vale quando a sessão aparece.
+        guard await appeared(ticket.sessionId) else { throw ActionError("o terminal abriu, mas a conversa não apareceu. Veja o que ele mostra") }
+    }
+
+    private func appeared(_ sessionId: String) async -> Bool {
         let deadline = Date().addingTimeInterval(openingTime)
-        while !sessions(ProcessCollector.collect()).contains(where: { $0.sessionId == ticket.sessionId }) {
-            guard Date() < deadline else { throw ActionError("o terminal abriu, mas a conversa não apareceu. Veja o que ele mostra") }
+        while !sessions(ProcessCollector.collect()).contains(where: { $0.sessionId == sessionId }) {
+            guard Date() < deadline else { return false }
             try? await Task.sleep(for: .milliseconds(500))
         }
+        return true
+    }
+
+    // MARK: abrir
+
+    /// Sessões abertas na pasta ou abaixo dela.
+    func open(in folder: String) -> [AgentSession] {
+        sessions(ProcessCollector.collect()).filter { session in [session.cwd, session.projectDirectory].contains { $0.map { PathMatch.contains(folder, $0) } == true } }
+    }
+
+    /// Abre uma conversa em modo de plano com o pedido, no Orca ou no Terminal. Devolve o que dizer ao usuário.
+    func start(_ request: String, in cwd: String, account: ClaudeAccount) async throws -> String {
+        let id = UUID().uuidString.lowercased(), manager = FileManager.default, file = scripts.appendingPathComponent(id + ".md"), script = scripts.appendingPathComponent(id + ".command")
+        // O texto vem de um arquivo para o shell não interpretar nada dele. O Claude o recebe como um argumento só.
+        guard let command = Self.command("--permission-mode plan --session-id \(id) \"$(cat \(Self.quoted(file.path)))\"", in: cwd, configDir: account.configDir) else { throw ActionError("não dá para abrir uma sessão nesta pasta") }
+        do {
+            try manager.createDirectory(at: scripts, withIntermediateDirectories: true)
+            removeOldFiles()
+            try Data(request.utf8).write(to: file, options: .atomic)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch { throw ActionError("não foi possível preparar o pedido") }
+        let isInOrca = await openInOrca(command, cwd: cwd)
+        if !isInOrca { try await openInTerminal(command, script) }
+        let place = isInOrca ? "no Orca" : "no Terminal"
+        // Na primeira vez numa pasta o Claude pergunta se pode confiar nela, e a conversa só começa depois.
+        return await appeared(id) ? "Sessão aberta \(place), em modo de plano. Siga por lá" : "Abri \(place), mas a conversa ainda não começou. Veja o que ele pede"
+    }
+
+    /// O pedido é lido quando o terminal abre, sem hora certa. Por isso só sai depois de um dia.
+    func removeOldFiles() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: scripts, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files where ((try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()) < Date().addingTimeInterval(-86400) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    func openTerminal(in cwd: String) async throws {
+        if let workspace = await OrcaWorkspaces.containing(cwd, shell: shell),
+           // O Orca abre na raiz do espaço, que pode ser o projeto em volta desta pasta.
+           case let move = PathMatch.canonical(workspace) == PathMatch.canonical(cwd) ? [] : ["--command", "cd " + Self.quoted(cwd)],
+           let result = try? await shell.run(.orca, ["terminal", "create", "--worktree", "path:" + workspace] + move + ["--focus", "--json"], timeout: 20), result.ok {
+            _ = await launch("Orca", nil)
+            return
+        }
+        guard await launch("Terminal", cwd) else { throw ActionError("o Terminal não abriu") }
     }
 
     /// Texto digitado num shell interativo, então tudo que entra nele é validado ou vai entre aspas.
     static func resumeCommand(_ ticket: SessionTicket) -> String? {
-        guard UUID(uuidString: ticket.sessionId) != nil, ticket.cwd.hasPrefix("/"), !ticket.cwd.contains(where: \.isNewline) else { return nil }
-        let folder = (ticket.configDir as NSString).lastPathComponent, resume = "--resume \(ticket.sessionId)"
+        guard UUID(uuidString: ticket.sessionId) != nil else { return nil }
+        return command("--resume \(ticket.sessionId)", in: ticket.cwd, configDir: ticket.configDir)
+    }
+
+    private static func command(_ options: String, in cwd: String, configDir: String) -> String? {
+        guard cwd.hasPrefix("/"), !cwd.contains(where: \.isNewline) else { return nil }
+        let folder = (configDir as NSString).lastPathComponent
         guard folder.wholeMatch(of: /\.claude(-[A-Za-z0-9-]+)?/) != nil else { return nil }
-        let start = "cd \(quoted(ticket.cwd)) && "
+        let start = "cd \(quoted(cwd)) && "
         // Com a variável definida o Claude procura outra credencial, mesmo que ela aponte para a pasta padrão.
-        if folder == ".claude" { return start + "claude \(resume)" }
+        // O terminal pode ter herdado a de outra conta.
+        if folder == ".claude" { return start + "unset CLAUDE_CONFIG_DIR && claude \(options)" }
         let shortcut = String(folder.dropFirst())
         // Algumas contas têm opções próprias no atalho do shell, que a variável sozinha não traria.
-        return start + "if type \(shortcut) >/dev/null 2>&1; then \(shortcut) \(resume); else CLAUDE_CONFIG_DIR=\(quoted(ticket.configDir)) claude \(resume); fi"
+        return start + "if type \(shortcut) >/dev/null 2>&1; then \(shortcut) \(options); else CLAUDE_CONFIG_DIR=\(quoted(configDir)) claude \(options); fi"
     }
 
     static func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
@@ -109,7 +169,7 @@ struct SessionActions: Sendable {
         guard let workspace = await OrcaWorkspaces.containing(cwd, shell: shell),
               let result = try? await shell.run(.orca, ["terminal", "create", "--worktree", "path:" + workspace, "--command", command, "--focus", "--json"], timeout: 20),
               result.ok else { return false }
-        _ = try? await shell.run(path: "/usr/bin/open", ["-a", "Orca"])
+        _ = await launch("Orca", nil)
         return true
     }
 
@@ -121,7 +181,7 @@ struct SessionActions: Sendable {
             try Data("#!/bin/zsh\nexec /bin/zsh -ilc \(Self.quoted(command))\n".utf8).write(to: file, options: .atomic)
             try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         } catch { throw ActionError("não foi possível preparar o Terminal") }
-        guard let result = try? await shell.run(path: "/usr/bin/open", ["-a", "Terminal", file.path]), result.ok else { throw ActionError("o Terminal não abriu") }
+        guard await launch("Terminal", file.path) else { throw ActionError("o Terminal não abriu") }
     }
 
     // MARK: sinais

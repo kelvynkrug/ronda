@@ -37,10 +37,13 @@ public struct SessionFile: Decodable, Sendable {
     /// Onde o Claude grava a conversa: a pasta de trabalho com tudo que não é letra ou número trocado por hífen.
     fileprivate var transcript: String? {
         guard let configDir, let cwd, let sessionId else { return nil }
-        let folder = String(cwd.utf16.map { unit in
+        return "\(configDir)/projects/\(Self.projectFolder(cwd))/\(sessionId).jsonl"
+    }
+
+    static func projectFolder(_ cwd: String) -> String {
+        String(cwd.utf16.map { unit in
             Character(UnicodeScalar(unit).flatMap { $0.isASCII && $0.properties.isAlphabetic || ("0"..."9").contains($0) ? $0 : nil } ?? "-")
         })
-        return "\(configDir)/projects/\(folder)/\(sessionId).jsonl"
     }
 
     /// Confere se o arquivo é deste processo, e não de um anterior que usou o mesmo pid.

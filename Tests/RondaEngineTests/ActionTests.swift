@@ -266,7 +266,7 @@ private struct FakeDocker {
 
     @Test func resumeUsesTheAccountOfTheSession() {
         let main = SessionTicket(sessionId: id, cwd: "/p/it's", configDir: "/Users/k/.claude")
-        #expect(SessionActions.resumeCommand(main) == "cd '/p/it'\\''s' && claude --resume \(id)")
+        #expect(SessionActions.resumeCommand(main) == "cd '/p/it'\\''s' && unset CLAUDE_CONFIG_DIR && claude --resume \(id)")
         let other = SessionTicket(sessionId: id, cwd: "/p", configDir: "/Users/k/.claude-trabalho")
         #expect(SessionActions.resumeCommand(other) == "cd '/p' && if type claude-trabalho >/dev/null 2>&1; then claude-trabalho --resume \(id); else CLAUDE_CONFIG_DIR='/Users/k/.claude-trabalho' claude --resume \(id); fi")
     }

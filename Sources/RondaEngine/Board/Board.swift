@@ -53,6 +53,8 @@ public struct Board: Sendable, Equatable {
             case explain(String)
             /// Mostra a pasta no Finder.
             case reveal(String)
+            /// Abre a folha da worktree.
+            case review
         }
 
         public var title: String
@@ -458,7 +460,8 @@ public struct Board: Sendable, Equatable {
             action: worktree.state.isDisposable ? Action(
                 title: "Apagar", isRecommended: worktree.ignoredFiles.isEmpty && worktree.isLeftover(at: now), confirmation: ignoredWarning(worktree),
                 help: "Move a pasta para a Lixeira. A branch continua e dá para restaurar." + (worktree.idleTerminals > 0 ? " Fica aberto: \(terminals)." : "")
-            ) : Action(title: "Abrir", effect: .reveal(worktree.path), help: "Mostra a pasta no Finder. " + staying(worktree))
+            ) : worktree.state == .doneInUse ? Action(title: "Abrir", effect: .reveal(worktree.path), help: "Mostra a pasta no Finder. " + staying(worktree))
+                : Action(title: "Revisar", effect: .review, help: "Mostra o que está nela e ajuda a levar para a main. " + staying(worktree))
         )
     }
 

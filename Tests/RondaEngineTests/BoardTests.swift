@@ -182,8 +182,8 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         }
         for state in WorktreeState.allCases {
             let group = board([], [worktree(state)]).groups[0]
-            // Com trabalho dentro, a pasta só é mostrada.
-            #expect((group.rows + group.quiet)[0].action?.effect == (state.isDisposable ? .end : .reveal("/w")))
+            // Com trabalho dentro abre a folha. Pronta, mas em uso, a pasta só é mostrada.
+            #expect((group.rows + group.quiet)[0].action?.effect == (state.isDisposable ? .end : state == .doneInUse ? .reveal("/w") : .review))
         }
         let row = board([], [worktree(.dead, [".env", "a", "b", "c", "d"])]).groups[0].rows[0]
         #expect(row.detail == "já na main · 5 ignorados")

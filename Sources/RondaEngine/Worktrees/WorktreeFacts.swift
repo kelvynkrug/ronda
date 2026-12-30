@@ -31,12 +31,11 @@ struct WorktreeFactsReader: Sendable {
         facts.detached = start.branch == nil
 
         // `--untracked-files` explícito: a configuração do usuário pode esconder arquivos novos.
-        async let status = shell.git(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"], in: entry.path, timeout: 30)
+        async let status = readStatus(entry.path)
         async let index = readIndex(entry.path)
         async let strayCommits = hasStrayCommits(entry.path, gitDirectory: gitDirectory)
 
-        if let result = try? await status, result.ok {
-            let parsed = Self.parseStatus(result.text)
+        if let parsed = await status {
             facts.looseFiles = parsed.loose
             facts.ignoredFiles = parsed.ignored.filter(Self.isRelevantIgnored)
         }
@@ -71,6 +70,16 @@ struct WorktreeFactsReader: Sendable {
         if let end = await currentHead(entry.path), end == start { return facts }
         facts.doubt = "mudou durante a leitura"
         return facts
+    }
+
+    /// Conta arquivo por arquivo. Se uma pasta nova for grande demais para isso, ela conta como um só.
+    private func readStatus(_ path: String) async -> (loose: Int, ignored: [String])? {
+        for depth in ["all", "normal"] {
+            guard let result = try? await shell.git(["status", "--porcelain=v1", "-z", "--untracked-files=" + depth, "--ignored=matching"], in: path, timeout: 30) else { return nil }
+            if result.ok { return Self.parseStatus(result.text) }
+            guard result.timedOut else { return nil }
+        }
+        return nil
     }
 
     static func parseStatus(_ text: String) -> (loose: Int, ignored: [String]) {
@@ -122,9 +131,9 @@ struct WorktreeFactsReader: Sendable {
         return nil
     }
 
-    private struct Head: Equatable { var commit: String; var branch: String? }
+    struct Head: Equatable { var commit: String; var branch: String? }
 
-    private func currentHead(_ path: String) async -> Head? {
+    func currentHead(_ path: String) async -> Head? {
         guard let result = try? await shell.git(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"], in: path), result.ok else { return nil }
         let lines = result.text.split(whereSeparator: \.isNewline).map(String.init)
         guard lines.count == 2 else { return nil }
@@ -205,12 +214,12 @@ struct WorktreeFactsReader: Sendable {
         return (submodules, hidden)
     }
 
-    private func gitDirectory(of path: String) async -> String? {
+    func gitDirectory(of path: String) async -> String? {
         guard let result = try? await shell.git(["rev-parse", "--absolute-git-dir"], in: path), result.ok else { return nil }
         return result.trimmed
     }
 
-    private static func operationInProgress(_ gitDirectory: String) -> String? {
+    static func operationInProgress(_ gitDirectory: String) -> String? {
         let markers = [
             ("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"),
             ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"), ("BISECT_LOG", "bisect"),

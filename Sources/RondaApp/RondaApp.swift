@@ -17,6 +17,7 @@ enum Main {
 struct RondaApp: App {
     @State private var monitor: RondaMonitor
     @State private var conversation: Conversation
+    private let radar = SpinningIcon()
 
     init() {
         let monitor = RondaMonitor()
@@ -24,6 +25,7 @@ struct RondaApp: App {
         let conversation = Conversation(monitor: monitor)
         _monitor = State(initialValue: monitor)
         _conversation = State(initialValue: conversation)
+        radar.start()
         // Uma pergunta em curso não pode continuar depois que o app sai.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { conversation.stop() }
@@ -35,16 +37,9 @@ struct RondaApp: App {
             PopoverView(monitor: monitor, conversation: conversation)
                 .background(WindowVisibility { monitor.setOpen($0) })
         } label: {
-            Image(nsImage: monitor.board?.needsAttention == true ? MenuBarIcon.attention : MenuBarIcon.calm)
-                .accessibilityLabel(iconLabel)
+            MenuBarIcon(monitor: monitor, radar: radar)
         }
         .menuBarExtraStyle(.window)
-    }
-
-    private var iconLabel: String {
-        guard let board = monitor.board else { return "Ronda, primeira leitura em andamento" }
-        guard board.needsAttention else { return "Ronda, nada pesando à toa" }
-        return board.memory.pressure == .normal ? "Ronda, há o que liberar" : "Ronda, pressão de memória alta"
     }
 }
 

@@ -2,7 +2,7 @@
 
 App pessoal de barra de menu para macOS que mostra o que está pesando na máquina por projeto (sessões de agente, Docker e worktrees) e permite encerrar, parar ou apagar com um clique.
 
-Data: 29/12/2026, com a interface redesenhada em 30/12/2026. O protótipo `prototipo/prototipo.html?v=D` vale só para os fluxos ainda não feitos (conversa e folha da worktree).
+Data: 29/12/2026, com a interface redesenhada em 30/12/2026. O protótipo `prototipo/prototipo.html?v=D` fica como registro das ideias.
 
 ## Problema
 
@@ -22,7 +22,7 @@ Hoje descobrir isso exige `ps`, `docker stats` e `git worktree list` em vários 
 |---|---|
 | Escopo da v1 | Sessões de agente, Docker e worktrees, mais fechar tarefa, hibernar sessão e listagem de órfãos |
 | Layout | Quatro mostradores no topo (memória, CPU, GPU e disco) e lista que o usuário agrupa e ordena como quiser. Escolhido entre cinco direções em 30/12/2026 |
-| Marca | Nome Ronda, grafite com verde-menta e âmbar, números arredondados, ícone de radar |
+| Marca | Nome Ronda, grafite com verde-menta e âmbar, números arredondados, ícone de radar girando devagar na barra de menu |
 | Apps do Mac | Entram na lista e podem ser fechados com o equivalente ao ⌘Q, nunca à força. Inclui os que só têm ícone na barra de menu |
 | Worktree com arquivos soltos | Mostra o diff e pede ajuda da IA para levar à main |
 | IA | Conversa contínua: diagnóstico inicial, dúvidas e pedidos em linguagem natural. Pedido vira cartão de ação e cada ação exige clique. Claude primeiro, Codex como fallback |
@@ -205,18 +205,31 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 
 ### Levar para a main
 
-1. A folha da worktree mostra os arquivos soltos e o diffstat.
-2. "Levar para a main com IA" pede ao agente, em modo somente leitura e rodando dentro da worktree, um plano: o que é novo, o que já existe na main e como levar (commit e PR, por padrão).
-3. O app mostra o plano. Aprovado, o app abre uma sessão de agente na worktree com o plano como pedido, e o usuário acompanha por lá. O app não executa commit nem push por conta própria na v1.
-4. Com o trabalho commitado e enviado, a worktree muda de estado sozinha na próxima varredura.
+1. "Revisar", na linha de toda worktree com trabalho pendente ou sem veredito, abre a folha dela. A que já está na main e ainda tem processo aberto continua com "Abrir".
+2. A folha compara o conteúdo de cada arquivo solto, sem IA: quantos já estão iguais na main, quantos se repetem em outra worktree do projeto e quantos só existem ali. Diz se a repetição está em commit ou também solta, porque a solta some se a outra pasta for limpa. Mostra também os commits fora da main.
+3. "Levar para a main com IA" abre uma sessão do Claude na worktree, no Orca ou no Terminal, em modo de plano e com esse diagnóstico como pedido. O plano é lido, ajustado e aprovado por lá. A Ronda não faz commit nem push.
+4. A conta é a da última conversa na pasta ou no projeto, aparece na folha e pode ser trocada. Sem conversa anterior, a Ronda pergunta antes de abrir. Também pergunta se já há sessão aberta ali, e recusa se ela estiver trabalhando.
+5. Com o trabalho commitado e enviado, a worktree muda de estado sozinha na próxima varredura.
 
-Descartar os arquivos fica num ícone secundário, com a lista de arquivos e confirmação. Antes de descartar, o app salva um patch das alterações e uma cópia dos arquivos novos no histórico. Não há opção de stash, que só esconderia o lixo.
+O plano não é mais feito dentro do app, como previa o protótipo: as worktrees reais têm até 188 arquivos e 3 MB, a sessão enxerga o projeto inteiro e o código deixa de sair por um segundo caminho. Em troca, ela sobe com os MCPs, hooks e permissões de sempre do usuário, e "confirme antes do push" é um pedido, não uma trava. O texto do pedido fica num arquivo da pasta de dados da Ronda, para o shell não interpretar nada dele. O arquivo é apagado quando a Ronda abre, ou no pedido seguinte, se já tiver mais de um dia.
+
+### Descartar arquivos
+
+1. Fica num ícone secundário e sempre pergunta, dizendo quantos são e quantos só existem ali.
+2. Relê tudo e recusa se um arquivo, a branch ou o commit mudou desde a folha, se há processo, sessão ou stack na pasta, operação do git no meio, versão preparada diferente do arquivo ou nomes que só diferem em maiúsculas.
+3. Os arquivos são movidos, e não copiados, para `descartes/` na pasta de dados da Ronda. Entre copiar e apagar, a gravação de outro programa se perderia. Só depois o git volta os rastreados ao último commit, sem rodar hooks e sem sobrescrever o que alguém tenha gravado nesse intervalo. Se algo falhar no meio, tudo volta. Se nem a volta der certo, a ação fica no histórico como falha, com a cópia guardada e "Restaurar" disponível.
+4. Arquivos ignorados, como `.env`, não são tocados.
+5. "Restaurar", no histórico, devolve bytes, permissão de execução e links. O que estava preparado volta sem preparo. Arquivo editado depois do descarte fica como está, e a versão guardada continua guardada. Pode ser repetido.
+6. "Restaurar" precisa da worktree no mesmo lugar e na mesma branch. Se não estiver, a mensagem diz em que pasta a cópia está.
+7. Quando o registro deixa de estar entre as 200 ações mais recentes, a cópia vai para a Lixeira. A Ronda nunca a apaga em definitivo.
+
+Não há opção de stash, que só esconderia o lixo.
 
 ## Interface
 
-A folha da worktree segue o fluxo de `prototipo/prototipo.html?v=D`, com o visual de agora.
 
 - Ícone na barra de menu com ponto de estado: âmbar quando há mais de 1 GB liberável, verde quando não há. Pressão de memória alta também acende o âmbar. Swap não entra no gatilho: hoje há 5,8 GB de swap com 62% de memória livre, e o alerta ficaria aceso à toa.
+- O radar do ícone dá uma volta a cada 5 s, com o ponto parado. O giro é do Core Animation: refeito pelo app, custaria 15% de um núcleo. Fica parado em pouca energia, com "Reduzir movimento" ligado e nas telas sem foco, onde o macOS só mostra uma cópia.
 - Sem notificações na v1. O app só fala quando é aberto.
 - Topo: quatro mostradores com a porcentagem no centro. A cor vai do verde (até 55%) ao âmbar (78%) e ao coral (92%), sem degrau. Pressão de memória acusada pelo macOS sobe a cor mesmo com porcentagem baixa. Passar o mouse, ou clicar, abre a explicação: o que a medida é, no que afeta, os últimos 15 minutos e quem mais usa.
 - "Dá para liberar até": o total do que está parado sem risco, com "Rever". Some quando não há nada. O "até" é porque o peso inclui memória comprimida ou em disco, e porque o Docker pode segurar a parte dele.
@@ -229,7 +242,7 @@ A folha da worktree segue o fluxo de `prototipo/prototipo.html?v=D`, com o visua
 - "MCPs repetidos" fica recolhido e só informa: cada sessão abre a própria cópia, e encerrar uma tiraria a ferramenta da sessão que a usa.
 - Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em cinza. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
 - Pergunta, andamento e retorno aparecem na própria linha, nunca em alerta. A linha vira confirmação com o que foi liberado e um link para desfazer (subir a stack de novo, retomar a sessão, restaurar a worktree), e some depois de alguns segundos. O histórico, no topo (⌘Y), mantém o desfazer.
-- Folha da worktree: caminho de volta, branch, selo de estado, arquivos separados em alterados e novos, e uma única linha de ações: "Levar para a main com IA" como principal, abrir no terminal e descartar como ícones com tooltip.
+- Folha da worktree: caminho de volta, branch, projeto e estado; total de arquivos com uma barra do que só existe ali, do que se repete, do que já está na main e do que foi apagado; commits fora da main; arquivos separados em alterados, novos e apagados, dobrados por pasta quando são muitos. As ações ficam numa linha só, sempre à vista: "Levar para a main com IA" como principal e, como ícones com dica, terminal, Finder e descartar.
 - Conversa: fluxo único de mensagens, com cartões de ação dentro da conversa, sugestões de pergunta em um toque e campo de texto sempre visível. O rodapé do popover é o próprio campo de pergunta, com atalho ⌘K.
 - O popover tem a mesma altura em todas as telas. A janela da barra de menu não encolhe com o conteúdo, e a sobra ficava transparente.
 - Leitura que falhou acende um triângulo no topo. Passar o mouse, ou clicar, diz qual repositório e por quê.
@@ -247,7 +260,7 @@ A folha da worktree segue o fluxo de `prototipo/prototipo.html?v=D`, com o visua
 - Docker ausente ou parado: seção oculta.
 - Repositório sem `origin` ou sem branch padrão detectável: worktree marcada como "estado desconhecido", sem botão de apagar.
 - Falha em ação: mensagem na própria linha com a saída do comando, e o item permanece.
-- Claude e Codex sem resposta: mensagem na folha, com opção de tentar de novo.
+- Leitura dos arquivos falhou, por conflito ou repositório dentro: a folha avisa e só oferece abrir a pasta.
 
 ## Fases
 

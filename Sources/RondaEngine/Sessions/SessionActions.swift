@@ -166,3 +166,19 @@ enum OrcaWorkspaces {
         await (paths(shell: shell) ?? []).filter { PathMatch.contains($0, path) }.max { $0.count < $1.count }
     }
 }
+
+extension AgentSession {
+    /// O que o usuário precisa saber antes de encerrar. `nil` quando não há risco.
+    var closingRisk: String? {
+        let doing: String? = switch status {
+        case "busy": "Está trabalhando agora"
+        case "shell": "Tem um comando rodando"
+        case "waiting": "Está esperando você"
+        default: openCommands > 0 ? "Deixou " + Format.count(openCommands, "comando aberto", "comandos abertos") : nil
+        }
+        let warnings = [doing, isResumable ? nil : "A conversa não pode ser retomada pela Ronda"].compactMap(\.self)
+        return warnings.isEmpty ? nil : warnings.joined(separator: ". ")
+    }
+
+    var closingWarning: String? { closingRisk.map { $0 + (isResumable ? ". Hibernar mesmo assim?" : ". Encerrar mesmo assim?") } }
+}

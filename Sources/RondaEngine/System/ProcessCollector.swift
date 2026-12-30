@@ -187,3 +187,14 @@ extension ProcessTree {
         return words.dropFirst().allSatisfy { $0.hasPrefix("--") || ($0.hasPrefix("-") && !$0.contains("c") && !$0.contains("s")) }
     }
 }
+
+enum ProcessNames {
+    static let shells: Set = ["zsh", "bash", "sh", "fish", "dash", "login", "-zsh", "-bash", "-sh", "tmux", "screen"]
+    static let servers: Set = [
+        "mysqld", "postgres", "redis-server", "mongod", "llama-server", "ollama", "nginx", "caddy", "adb",
+    ]
+
+    static func isInterpreter(_ name: String) -> Bool {
+        ["node", "bun", "deno", "ruby", "java", "php"].contains(name) || name.lowercased().hasPrefix("python")
+    }
+}

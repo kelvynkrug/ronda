@@ -12,13 +12,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/RondaApp "$APP/Contents/MacOS/Ronda"
 cp packaging/Info.plist "$APP/Contents/Info.plist"
 
-if [ ! -f assets/AppIcon.icns ]; then
-  swift scripts/generate-icon.swift dist/AppIcon.iconset
-  mkdir -p assets
-  iconutil -c icns dist/AppIcon.iconset -o assets/AppIcon.icns
-  rm -rf dist/AppIcon.iconset
+# O ícone é gerado do código e só é refeito quando ele muda.
+ICON=.build/AppIcon.icns
+if [ scripts/generate-icon.swift -nt "$ICON" ]; then
+  swift scripts/generate-icon.swift .build/AppIcon.iconset
+  iconutil -c icns .build/AppIcon.iconset -o .build/AppIcon.tmp.icns
+  mv .build/AppIcon.tmp.icns "$ICON"
+  rm -rf .build/AppIcon.iconset
 fi
-cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
 
 codesign --force --sign - --identifier com.kelvynkrug.ronda "$APP"
 echo "OK: $APP"

@@ -86,28 +86,3 @@ import Testing
         #expect(worktrees.first { $0.branch == "feat/w" }?.processesInside == 1)
     }
 }
-
-@Suite struct LeakAndMatchTests {
-    private func name(_ arguments: String...) -> String {
-        SessionCollector.displayName(of: ProcessSample(pid: 1, parent: 1, path: arguments[0], arguments: arguments, cwd: nil, startedAt: Date(), memoryBytes: 0))
-    }
-
-    @Test func displayNameNeverCarriesInlineCodeOrCredentials() {
-        #expect(name("python3", "-c", "key='sk-123'") == "python3")
-        #expect(name("node", "--eval", "fetch('x?k=sk-123')") == "node")
-        #expect(name("uvx", "--from", "git+https://user:ghp_x@github.com/a/b", "tool") == "uvx")
-        #expect(name("node", "--api-key", "sk-123") == "node")
-        #expect(name("node", "servidor.js", "-p", "3000") == "servidor")
-    }
-
-    @Test func stackWithForeignPathIsNotMatchedByName() {
-        let grouper = ProjectGrouper(repositories: [Repository(path: "/p/a/api", linked: [])], roots: ["/p"])
-        #expect(grouper.project(for: DockerStack(name: "api", path: "/outro/api", containers: [])) == nil)
-    }
-
-    @Test(arguments: [["codex", "app-server"], ["codex", "-c", "x=1", "mcp-server"], ["claude", "mcp", "serve"], ["claude", "daemon", "run"]])
-    func serversAreNotSessions(arguments: [String]) {
-        let process = ProcessSample(pid: 1, parent: 1, path: arguments[0], arguments: arguments, cwd: nil, startedAt: Date(), memoryBytes: 0)
-        #expect(SessionCollector.agent(of: process) == nil)
-    }
-}

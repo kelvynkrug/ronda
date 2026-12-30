@@ -61,10 +61,12 @@ Swift 6, SwiftPM puro, SwiftUI com `MenuBarExtra`, zero dependências, macOS 15 
 
 ```
 Sources/RondaEngine/   biblioteca sem UI
-  modelo e quadro        Snapshot, SnapshotBuilder, RondaMonitor (cadência e estado), Board (o que cada linha mostra)
-  coletores              processos, sessões, Docker, worktrees, PRs, órfãos, apps do Mac, carga da máquina
-  ações                  Actions conduz; StackActions, SessionActions, WorktreeActions e AppActions executam; Batch junta várias
-  apoio                  Shell, Tools, History, Staleness, Format
+  Snapshot/              o retrato da máquina, como ele é montado e a regra de "sem uso"
+  Sessions/ Docker/      leitura e ações de cada assunto, juntas
+  Worktrees/ Apps/
+  Actions/               conduz as ações, junta várias num lote e guarda o histórico
+  Board/                 o que cada linha mostra, mostradores e cadência (RondaMonitor)
+  System/                processos, carga da máquina, execução de comandos
 Sources/RondaApp/      SwiftUI, só desenha o que o quadro decide
 Sources/ronda-cli/     `ronda-cli snapshot --json`, para conferir os coletores no terminal
 Tests/RondaEngineTests/

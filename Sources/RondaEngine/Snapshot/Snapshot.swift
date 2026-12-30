@@ -13,16 +13,6 @@ public struct Snapshot: Codable, Sendable, Equatable {
     /// Máquina virtual e serviços do Docker, com os containers dentro. `nil` quando ele não está aberto.
     public var docker: Background?
     public var background = Background()
-
-    func target(of row: Board.Row) -> ActionTarget? {
-        if let app = apps.first(where: { Board.rowId($0) == row.id }) { return .app(app) }
-        for project in projects {
-            if let stack = project.stacks.first(where: { Board.rowId($0) == row.id }) { return .stack(stack) }
-            if let session = project.sessions.first(where: { Board.rowId($0) == row.id }) { return .session(session) }
-            if let worktree = project.worktrees.first(where: { Board.rowId($0) == row.id }) { return .worktree(worktree) }
-        }
-        return nil
-    }
 }
 
 public struct SystemMemory: Codable, Sendable, Equatable {
@@ -83,20 +73,6 @@ public struct AgentSession: Codable, Sendable, Equatable {
     public var openCommands = 0
 
     var displayName: String { name ?? "Sessão \(Provider(agent).title)" }
-
-    /// O que o usuário precisa saber antes de encerrar. `nil` quando não há risco.
-    var closingRisk: String? {
-        let doing: String? = switch status {
-        case "busy": "Está trabalhando agora"
-        case "shell": "Tem um comando rodando"
-        case "waiting": "Está esperando você"
-        default: openCommands > 0 ? "Deixou " + Format.count(openCommands, "comando aberto", "comandos abertos") : nil
-        }
-        let warnings = [doing, isResumable ? nil : "A conversa não pode ser retomada pela Ronda"].compactMap(\.self)
-        return warnings.isEmpty ? nil : warnings.joined(separator: ". ")
-    }
-
-    var closingWarning: String? { closingRisk.map { $0 + (isResumable ? ". Hibernar mesmo assim?" : ". Encerrar mesmo assim?") } }
 }
 
 public struct DockerContainer: Codable, Sendable, Equatable {
@@ -120,13 +96,6 @@ public struct DockerStack: Codable, Sendable, Equatable {
     public var cpuPercent: Double { containers.reduce(0) { $0 + ($1.cpuPercent ?? 0) } }
     public var hasUsage: Bool { containers.contains { $0.memoryBytes != nil } }
     public var startedAt: Date? { containers.compactMap(\.startedAt).min() }
-
-    var stoppingRisk: String? {
-        let lost = containers.filter(\.isTemporary).count
-        return lost == 0 ? nil : Format.count(lost, "container temporário será apagado", "containers temporários serão apagados") + " ao parar"
-    }
-
-    var stoppingWarning: String? { stoppingRisk.map { $0 + ". Parar mesmo assim?" } }
 }
 
 public struct Worktree: Codable, Sendable, Equatable {

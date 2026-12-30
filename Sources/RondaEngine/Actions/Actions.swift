@@ -127,3 +127,28 @@ struct Actions: Sendable {
 
 /// A ação parou, mas tudo ficou como estava. Não há o que guardar no histórico.
 struct NothingChanged: Error { var message: String }
+
+/// Motivo pelo qual uma ação não foi feita, em texto pronto para a linha.
+public struct ActionError: Error, Equatable {
+    public var message: String
+    /// A ação só segue se o usuário confirmar.
+    public var needsConfirmation = false
+
+    init(_ message: String, needsConfirmation: Bool = false) {
+        self.message = message
+        self.needsConfirmation = needsConfirmation
+    }
+}
+
+extension Snapshot {
+    /// O item por trás da linha, como está no retrato atual.
+    func target(of row: Board.Row) -> ActionTarget? {
+        if let app = apps.first(where: { Board.rowId($0) == row.id }) { return .app(app) }
+        for project in projects {
+            if let stack = project.stacks.first(where: { Board.rowId($0) == row.id }) { return .stack(stack) }
+            if let session = project.sessions.first(where: { Board.rowId($0) == row.id }) { return .session(session) }
+            if let worktree = project.worktrees.first(where: { Board.rowId($0) == row.id }) { return .worktree(worktree) }
+        }
+        return nil
+    }
+}

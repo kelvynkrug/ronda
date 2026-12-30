@@ -206,3 +206,20 @@ private func file(_ json: String) throws -> SessionFile { try JSONDecoder().deco
         #expect(try Baseline.save(record, to: url) == [record])
     }
 }
+
+@Suite struct StackGroupingTests {
+    @Test func stackWithForeignPathIsNotMatchedByName() {
+        let grouper = ProjectGrouper(repositories: [Repository(path: "/p/a/api", linked: [])], roots: ["/p"])
+        #expect(grouper.project(for: DockerStack(name: "api", path: "/outro/api", containers: [])) == nil)
+    }
+
+    @Test func stackPathIsCanonicalized() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Ronda-stack-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let real = PathMatch.canonical(folder.path)
+        let grouper = ProjectGrouper(repositories: [Repository(path: real, linked: [])], roots: [])
+        #expect(real.hasPrefix("/private/"))
+        #expect(grouper.project(for: DockerStack(name: "x", path: folder.path.lowercased(), containers: [])) == real)
+    }
+}

@@ -1,17 +1,5 @@
 import Foundation
 
-/// Motivo pelo qual uma ação não foi feita, em texto pronto para a linha.
-public struct ActionError: Error, Equatable {
-    public var message: String
-    /// A ação só segue se o usuário confirmar.
-    public var needsConfirmation = false
-
-    init(_ message: String, needsConfirmation: Bool = false) {
-        self.message = message
-        self.needsConfirmation = needsConfirmation
-    }
-}
-
 struct StackActions: Sendable {
     let shell: Shell
 
@@ -55,4 +43,13 @@ struct StackActions: Sendable {
             return result.timedOut ? "o Docker demorou demais" : result.errorText.split(whereSeparator: \.isNewline).first.map(String.init) ?? "o Docker recusou o pedido"
         } catch { return "Docker não encontrado" }
     }
+}
+
+extension DockerStack {
+    var stoppingRisk: String? {
+        let lost = containers.filter(\.isTemporary).count
+        return lost == 0 ? nil : Format.count(lost, "container temporário será apagado", "containers temporários serão apagados") + " ao parar"
+    }
+
+    var stoppingWarning: String? { stoppingRisk.map { $0 + ". Parar mesmo assim?" } }
 }

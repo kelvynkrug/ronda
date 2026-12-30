@@ -3,16 +3,12 @@ import SwiftUI
 
 struct ItemRow<Accessory: View>: View {
     let row: Board.Row
-    @ViewBuilder var accessory: Accessory
+    @ViewBuilder var accessory: (_ hovering: Bool) -> Accessory
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.mudo)
-                .frame(width: 22, height: 22)
-                .background(Theme.elevado, in: RoundedRectangle(cornerRadius: 6))
+            RowIcon(name: row.icon)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title)
                     .font(row.kind == .worktree ? Theme.mono(12.5, .semibold) : .system(size: 13, weight: .semibold))
@@ -25,7 +21,8 @@ struct ItemRow<Accessory: View>: View {
             .lineLimit(1)
             Spacer(minLength: 4)
             weight
-            accessory
+            // A coluna existe em toda linha, para os pesos ficarem alinhados.
+            Color.clear.frame(width: 72, height: 24).overlay(alignment: .trailing) { accessory(hovering) }
         }
         .padding(.horizontal, 8)
         .frame(height: 38)
@@ -51,16 +48,6 @@ struct ItemRow<Accessory: View>: View {
         .accessibilityLabel((row.bytes.map(Format.size) ?? "tamanho ainda não medido") + (row.isDisk ? " em disco" : " de memória"))
     }
 
-    private var icon: String {
-        switch row.kind {
-        case .session: "terminal"
-        case .stack: "shippingbox"
-        case .worktree: "arrow.triangle.branch"
-        case .repeated: "square.on.square"
-        case .orphan: "gearshape"
-        }
-    }
-
     private var color: Color {
         switch row.tone {
         case .safe: Theme.menta
@@ -71,6 +58,32 @@ struct ItemRow<Accessory: View>: View {
     }
 }
 
-extension ItemRow where Accessory == EmptyView {
-    init(row: Board.Row) { self.init(row: row) { EmptyView() } }
+extension ItemRow where Accessory == Color {
+    init(row: Board.Row) { self.init(row: row) { _ in Color.clear } }
+}
+
+struct RowIcon: View {
+    let name: String
+    var color = Theme.mudo
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(color)
+            .frame(width: 22, height: 22)
+            .background(Theme.elevado, in: RoundedRectangle(cornerRadius: 6))
+            .accessibilityHidden(true)
+    }
+}
+
+extension Board.Row {
+    var icon: String {
+        switch kind {
+        case .session: "terminal"
+        case .stack: "shippingbox"
+        case .worktree: "arrow.triangle.branch"
+        case .repeated: "square.on.square"
+        case .orphan: "gearshape"
+        }
+    }
 }

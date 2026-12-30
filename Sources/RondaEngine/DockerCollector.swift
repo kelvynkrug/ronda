@@ -25,8 +25,12 @@ public enum DockerCollector {
     struct Inventory: Sendable, Equatable {
         var rows: [ContainerRow]
         var starts: [String: Date]
+        /// Criados com `--rm`: somem ao parar.
+        var temporary: Set<String> = []
 
-        func stacks(usage: [String: Usage]) -> [DockerStack] { DockerCollector.group(rows: rows, usage: usage, starts: starts) }
+        func stacks(usage: [String: Usage]) -> [DockerStack] {
+            DockerCollector.group(rows: rows, usage: usage, starts: starts, temporary: temporary)
+        }
     }
 
     /// `nil` quando o Docker não está instalado ou não está rodando.
@@ -35,8 +39,9 @@ public enum DockerCollector {
         let rows = parseRows(ps.text)
         guard !rows.isEmpty else { return Inventory(rows: [], starts: [:]) }
         // Container que some no meio faz o comando falhar, mas a saída dos demais continua válida.
-        let inspect = try? await shell.run(.docker, ["inspect", "--format", "{{.Id}} {{.State.StartedAt}}"] + rows.map(\.id), timeout: 8)
-        return Inventory(rows: rows, starts: parseStarts(inspect?.text ?? ""))
+        let inspect = try? await shell.run(.docker, ["inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.HostConfig.AutoRemove}}"] + rows.map(\.id), timeout: 8)
+        let text = inspect?.text ?? ""
+        return Inventory(rows: rows, starts: parseStarts(text), temporary: Set(text.split(whereSeparator: \.isNewline).filter { $0.hasSuffix(" true") }.map { String($0.prefix { $0 != " " }.prefix(12)) }))
     }
 
     static func usage(of inventory: Inventory, shell: Shell) async -> [String: Usage] {
@@ -75,7 +80,7 @@ public enum DockerCollector {
         var result: [String: Date] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             let parts = line.split(separator: " ")
-            guard parts.count == 2 else { continue }
+            guard parts.count >= 2 else { continue }
             // O Docker devolve nanossegundos, que o formatador não lê.
             let seconds = parts[1].split(separator: ".").first.map(String.init) ?? ""
             result[String(parts[0].prefix(12))] = formatter.date(from: seconds.hasSuffix("Z") ? seconds : seconds + "Z")
@@ -94,7 +99,7 @@ public enum DockerCollector {
         return UInt64(number * unit)
     }
 
-    static func group(rows: [ContainerRow], usage: [String: Usage], starts: [String: Date]) -> [DockerStack] {
+    static func group(rows: [ContainerRow], usage: [String: Usage], starts: [String: Date], temporary: Set<String> = []) -> [DockerStack] {
         // Container avulso, sem compose, vira uma stack com o próprio nome.
         Dictionary(grouping: rows) { $0.project.isEmpty ? $0.name : $0.project }.map { name, rows in
             DockerStack(
@@ -104,7 +109,7 @@ public enum DockerCollector {
                     let use = usage[row.id]
                     return DockerContainer(
                         id: row.id, name: row.name, startedAt: starts[row.id],
-                        memoryBytes: use?.memoryBytes, cpuPercent: use?.cpuPercent
+                        memoryBytes: use?.memoryBytes, cpuPercent: use?.cpuPercent, isTemporary: temporary.contains(row.id)
                     )
                 }.sorted { ($0.memoryBytes ?? 0) > ($1.memoryBytes ?? 0) }
             )

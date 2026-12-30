@@ -1,0 +1,71 @@
+import RondaEngine
+import SwiftUI
+
+/// O que a Ronda já fez, com o caminho de volta de cada ação.
+struct HistoryView: View {
+    let monitor: RondaMonitor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let entries = monitor.history, !entries.isEmpty {
+                ForEach(entries) { row($0) }
+            } else {
+                VStack(spacing: 6) {
+                    Text(monitor.history == nil ? "Não foi possível ler o histórico" : "Nada por aqui ainda").font(.system(size: 13, weight: .semibold))
+                    Text(monitor.history == nil ? "As ações ficam bloqueadas até o arquivo voltar a abrir." : "O que você parar, hibernar ou apagar aparece aqui, com como desfazer.")
+                        .font(.system(size: 12)).foregroundStyle(Theme.mudo).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 40)
+                .padding(.horizontal, 24)
+            }
+        }
+        .padding(8)
+    }
+
+    @ViewBuilder private func row(_ entry: HistoryEntry) -> some View {
+        let id = RondaMonitor.historyRow(entry)
+        if let activity = monitor.activities[id] {
+            ActivityRow(activity: activity, icon: entry.icon, title: entry.title, confirmTitle: "", confirm: {}, dismiss: { monitor.dismiss(id) }, undo: { _ in })
+        } else {
+            HStack(spacing: 9) {
+                RowIcon(name: entry.icon, color: entry.state == .failed ? Theme.coral : Theme.mudo)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(entry.title).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
+                    Text(detail(entry)).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).truncationMode(.tail)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 4)
+                if entry.canUndo, let label = entry.undo.label {
+                    Button(label) { monitor.undo(entry, on: id) }
+                        .buttonStyle(ActionButtonStyle(kind: .outline))
+                        .accessibilityLabel("\(label) \(entry.title)")
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 38)
+            .opacity(entry.state == .undone ? 0.7 : 1)
+            .help("\(entry.title)\n\(detail(entry))\n\(entry.date.formatted(date: .abbreviated, time: .shortened))")
+        }
+    }
+
+    private func detail(_ entry: HistoryEntry) -> String {
+        let when = ["há " + Format.elapsed(from: entry.date, to: Date()), entry.project].compactMap(\.self).joined(separator: " · ")
+        return switch entry.state {
+        case .undone: "\(when) · desfeita"
+        case .failed: "\(when) · falhou: \(entry.detail)"
+        case .running: "\(when) · em andamento"
+        case .done: "\(when) · \(entry.detail)"
+        }
+    }
+}
+
+private extension HistoryEntry {
+    var icon: String {
+        switch undo {
+        case .startStack: "shippingbox"
+        case .restoreWorktree: "arrow.triangle.branch"
+        case .resumeSession, .none: "terminal"
+        }
+    }
+}

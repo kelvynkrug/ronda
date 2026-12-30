@@ -119,13 +119,13 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - Trabalho escondido do `git status`, encontrado nas revisões da fase 0 e coberto por teste. Qualquer um destes casos torna a worktree desconhecida:
   - arquivo editado com `--skip-worktree` ou `--assume-unchanged`;
   - outro repositório dentro da pasta, comum ou bare, em qualquer nível (menos os clones que SwiftPM e Xcode baixam sozinhos), ou alguma pasta que não pôde ser lida;
-  - commit que só existe no histórico do HEAD da worktree, fora de qualquer branch. Ele some com o `git worktree prune`, e a Lixeira não o traz de volta;
+  - commit que só existe no histórico do HEAD da worktree, fora de qualquer branch. Ele some quando o registro dela sai do repositório;
   - submódulo baixado, ou desativado com histórico ainda na pasta git da worktree.
 - A busca por repositórios percorre a worktree inteira, então só roda quando ela seria dada como descartável.
 - O merge simulado grava objetos. Eles vão para uma pasta temporária (`GIT_OBJECT_DIRECTORY`), para a leitura não escrever no repositório.
 - Toda leitura de git usa `GIT_OPTIONAL_LOCKS=0`, para não disputar o `index.lock` com os agentes que estão trabalhando na worktree.
-- Arquivos ignorados pelo git (como `.env`, ou `docs/` e `CLAUDE.md` em alguns repositórios) não aparecem no `git status`, e o `git worktree remove` os apaga sem avisar (testado: código 0 e pasta removida com `.env` dentro). Por isso o app não usa `git worktree remove`: ele move a pasta da worktree para a Lixeira e roda `git worktree prune`. O desfazer restaura a pasta da Lixeira e repara o vínculo.
-- Worktrees dentro de `~/orca/workspaces` pertencem ao Orca. Nelas, a remoção passa pelo `orca worktree rm`, depois de copiar para a Lixeira os arquivos ignorados fora de pastas de dependência e build.
+- Arquivos ignorados pelo git (como `.env`, ou `docs/` e `CLAUDE.md` em alguns repositórios) não aparecem no `git status`, e o `git worktree remove` os apaga sem avisar (testado: código 0 e pasta removida com `.env` dentro). Por isso o app move a pasta da worktree para a Lixeira e só depois tira o registro dela em `.git/worktrees`, sem usar esse comando. O `git worktree prune` não serve, porque tira também o de outras worktrees com a pasta ausente. O desfazer traz a pasta e o registro de volta.
+- Worktrees dentro de `~/orca/workspaces` pertencem ao Orca, que monta a lista dele a partir do git. A remoção é a mesma das outras, sem `orca worktree rm`.
 - Tamanho em disco calculado em segundo plano e guardado em cache, porque `du` é lento.
 
 ### Agrupamento por projeto
@@ -140,9 +140,9 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 
 | Ação | Como | Salvaguarda |
 |---|---|---|
-| Parar stack | `docker stop` nos containers do label | Mostra progresso; não remove volumes |
-| Hibernar sessão | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore inteira de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` na mesma pasta e conta. Sessão ocupada pede confirmação |
-| Apagar worktree morta ou vazia | Pasta para a Lixeira e `git worktree prune` | Estado recalculado na hora; a branch continua existindo; desfazer restaura da Lixeira |
+| Parar stack | `docker stop` nos containers do label | Mostra progresso; não remove containers nem volumes; desfazer sobe os mesmos containers |
+| Hibernar sessão | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Ficam de fora o `claude daemon` e outras sessões. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` na mesma pasta e conta. Sessão ocupada, com comando aberto ou sem retomada pede confirmação. A que mantém outra em segundo plano não tem botão |
+| Apagar worktree morta ou vazia | Pasta para a Lixeira e registro retirado do git | Estado recalculado antes e conferido depois de mover; a branch continua existindo; arquivos ignorados pedem confirmação; desfazer restaura da Lixeira |
 | Encerrar projeto | As três acima para o projeto | Pula worktrees vivas, com trabalho sem commit e de estado desconhecido, e lista o que pulou |
 
 Toda ação recalcula o estado do item antes de executar, porque o popover pode estar desatualizado.
@@ -201,8 +201,8 @@ Referência visual: `prototipo/ronda.mp4` e `prototipo/prototipo.html?v=D`.
 - Sem notificações na v1. O app só fala quando é aberto.
 - Cabeçalho: memória em uso em destaque, pressão do sistema, selo com o total liberável e barra segmentada por projeto.
 - Corpo: um grupo por projeto, ordenado por peso. Cada linha tem ícone do tipo (sessão, stack, worktree, bot), título, estado com ponto colorido, peso com microbarra proporcional e uma ação.
-- Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em contorno. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido e sem botão. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
-- Retorno de ação: a linha vira confirmação com o que foi liberado e um link para desfazer (subir a stack de novo, retomar a sessão, recriar a worktree), e some depois de alguns segundos.
+- Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em contorno. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido, com o botão visível só ao passar o mouse. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
+- Pergunta, andamento e retorno aparecem na própria linha, nunca em alerta. A linha vira confirmação com o que foi liberado e um link para desfazer (subir a stack de novo, retomar a sessão, restaurar a worktree), e some depois de alguns segundos. O histórico, no rodapé (⌘Y), mantém o desfazer.
 - Folha da worktree: caminho de volta, branch, selo de estado, arquivos separados em alterados e novos, e uma única linha de ações: "Levar para a main com IA" como principal, abrir no terminal e descartar como ícones com tooltip.
 - Conversa: fluxo único de mensagens, com cartões de ação dentro da conversa, sugestões de pergunta em um toque e campo de texto sempre visível. O rodapé do popover é o próprio campo de pergunta, com atalho ⌘K.
 - Tema fixo escuro, cores só via `Theme`. Tipografia do sistema, com monoespaçada para números, pesos e nomes de branch.

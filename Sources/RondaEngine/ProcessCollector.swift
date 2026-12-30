@@ -39,6 +39,18 @@ public enum ProcessCollector {
         return pids.prefix(count).compactMap { sample(pid: $0, uid: uid) }
     }
 
+    /// Início do processo, ou `nil` se ele já terminou.
+    static func startDate(of pid: Int32) -> Date? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != UInt32(SZOMB) else { return nil }
+        return startDate(info)
+    }
+
+    private static func startDate(_ info: proc_bsdinfo) -> Date {
+        Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
+    }
+
     private static func sample(pid: Int32, uid: uid_t) -> ProcessSample? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
@@ -59,7 +71,7 @@ public enum ProcessCollector {
             path: pathLength > 0 ? String(decoding: pathBuffer.prefix(Int(pathLength)), as: UTF8.self) : arguments.first ?? "",
             arguments: arguments,
             cwd: workingDirectory(of: pid),
-            startedAt: Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000),
+            startedAt: startDate(info),
             memoryBytes: usageOK == 0 ? usage.ri_phys_footprint : 0,
             cpuSeconds: usageOK == 0 ? Double(usage.ri_user_time + usage.ri_system_time) * secondsPerTick : 0
         )

@@ -9,6 +9,7 @@ enum Theme {
     static let mudo = rgb(0xA2ABA6)
     static let menta = rgb(0x5FD39A)
     static let ambar = rgb(0xF0B34A)
+    static let coral = rgb(0xF2857B)
     static let azul = rgb(0x7FB6FF)
 
     /// Cores dos projetos na barra de peso, na ordem em que aparecem.

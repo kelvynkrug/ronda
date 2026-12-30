@@ -59,6 +59,55 @@ Caso já conhecido (29/12/2026): a `padaria-antiga` aparece como desconhecida po
 
 Objetivo: parar stack, hibernar sessão e apagar worktree, com retorno e desfazer.
 
+Em 30/12/2026 o autor decidiu fazer a fase inteira agora, sem a pausa de classificação. Em troca, apagar relê a worktree do zero na hora do clique e confere de novo depois de mover a pasta.
+
+### Desenho (30/12/2026)
+
+Regras comuns:
+
+- Cada linha do quadro traz a ação que cabe nela: rótulo, destaque e, quando houver risco, o texto da confirmação. A decisão fica em `Board.swift`, testável.
+- O clique leva o item como estava na tela. A ação relê o estado e recusa se ele mudou, com o motivo na linha.
+- O registro entra no histórico antes de executar, com os dados para desfazer, e depois muda para feito, falhou ou desfeito. Se o app cair no meio, o registro fica.
+- Uma ação por item de cada vez. As ações e o retorno vivem no monitor, porque a janela do popover é desmontada ao fechar.
+- As ações usam um `Shell` próprio, para não ocupar a fila das leituras da tela.
+- A confirmação vale para a pergunta que estava na tela. Se o aviso mudou, pergunta de novo. A pergunta sai sozinha em 60 s ou ao fechar o popover.
+- Desfazer relê a ação no histórico, recusa a que ainda está em curso e roda uma vez só, mesmo que o botão apareça em dois lugares.
+- A linha em ação não sai do lugar nem some do quadro até o retorno acabar.
+
+Parar stack:
+
+1. Relê os containers no ar da stack. Se o conjunto mudou, recusa.
+2. Container criado com `--rm` some ao parar: pede confirmação e fica fora do desfazer.
+3. `docker stop --time 30` por container, em paralelo, com contagem na linha. Não remove nada.
+4. Desfazer: `docker start` nos mesmos ids, na ordem em que tinham subido.
+
+Hibernar sessão:
+
+1. Relê o processo pelo pid e pelo início. Ocupada, rodando comando, esperando resposta ou com comando deixado aberto pede confirmação. Se ela abriu o daemon que mantém outra sessão viva, recusa: não há garantia de que a outra sobreviva.
+2. "Hibernar" só aparece quando há id e a transcrição existe em `<conta>/projects/<cwd codificado>/<id>.jsonl`. Sem isso (Codex, processo sem arquivo) o botão é "Encerrar" e a confirmação avisa que não há retomada automática.
+3. O que é encerrado: a árvore da sessão, menos o `claude daemon`, menos outras sessões e menos todo processo que sustenta outra sessão. Verificado: o daemon das sessões em segundo plano é filho de uma sessão interativa comum, e encerrar a árvore inteira derrubaria as demais. A Ronda e os pais dela nunca entram.
+4. TERM no processo da sessão e espera de até 5 s. TERM no que sobrou e mais 2 s. KILL no resto. Antes de cada sinal, confere pid e início.
+5. Sessão em segundo plano: `claude stop <jobId>` com a pasta da conta, em vez de sinais.
+6. Retomar: no Orca quando a pasta pertence a um espaço dele, senão num arquivo `.command` aberto no Terminal. O comando usa o atalho da conta quando ele existe no shell (`claude-trabalho`, `claude-local`), porque alguns levam opções próprias, e senão `CLAUDE_CONFIG_DIR`. Na conta padrão a variável não é definida. O texto só aceita id em formato UUID, nome de conta com letras, números e hífen, e pasta entre aspas simples escapadas. A volta só é marcada como feita quando a sessão aparece.
+
+Apagar worktree (só morta ou vazia):
+
+1. Lista de novo as worktrees do repositório e acha a entrada pelo caminho.
+2. Recusa se uma stack no ar usa a pasta. Conta todos os processos dentro, menos os da própria Ronda, e as sessões que apontam para ela. Se os que há têm menos de 10 s, espera até 3 s para saírem.
+3. Lê os fatos e classifica. Exige estado descartável, a mesma branch e o mesmo commit da tela, e nenhum arquivo ignorado que o usuário não viu.
+4. Copia o registro da worktree (`.git/worktrees/<id>`, com índice e histórico do HEAD) para a pasta de dados da Ronda. Antes de mover, porque com a pasta fora do lugar qualquer `git worktree prune` leva o registro.
+5. Move a pasta para a Lixeira e grava no histórico onde ela ficou e o número dela no disco.
+6. Confere de novo, já na Lixeira, HEAD, branch, `git status` e processos. Se algo entrou entre a leitura e a mudança, devolve a pasta e recusa.
+7. Retira só o registro dela, direto na pasta `.git/worktrees/<id>`. O `git worktree remove` apagaria a pasta, com os ignorados, se ela reaparecesse no lugar. O `git worktree prune` tiraria também o de qualquer outra worktree com a pasta ausente, como as de um disco desmontado.
+8. Vale igual para as worktrees do Orca, que monta a lista dele a partir do git. O `orca worktree rm` saiu do desenho: as duas revisões reproduziram perda de `.env` quando ele demora ou falha no meio, e ele fecha terminais do espaço e pode apagar a branch.
+9. Desfazer: exige a mesma pasta na Lixeira, pelo número no disco, o caminho livre, a branch no mesmo commit e fora de outra worktree. Devolve pasta e registro. Aceita também a pasta que o usuário já trouxe pelo Finder. Se outra worktree ficou com o nome do registro, usa um nome livre e nunca toca no dela. Se a branch sumiu e o commit existe, recria a branch.
+
+O retorno diz "na Lixeira", e não "liberou", porque o espaço só volta quando ela é esvaziada.
+
+Verificado em 30/12/2026, com um app assinado localmente e sem permissão especial: mover para a Lixeira, rodar `git status` lá dentro e trazer de volta funcionam, embora listar a Lixeira seja negado.
+
+### Tarefas
+
 | # | Tarefa | Arquivos | Pronto quando |
 |---|---|---|---|
 | 2.1 | Protocolo de ação com pré-checagem obrigatória do estado atual | `Actions.swift` | Teste: ação recusa item cujo estado mudou |
@@ -66,8 +115,8 @@ Objetivo: parar stack, hibernar sessão e apagar worktree, com retorno e desfaze
 | 2.3 | Parar stack, com progresso e "Subir de novo" | `StackActions.swift` | Stack de teste para e volta |
 | 2.4 | Hibernar sessão: grava no histórico, encerra a árvore por processo pai (TERM, depois KILL), confere o início do processo, confirma se estiver ocupada | `SessionActions.swift` | Sessão de teste some sem deixar filho vivo, e o registro fica |
 | 2.5 | Retomar: abre terminal na pasta e conta da sessão com `claude --resume <id>`, pelo `orca terminal create` quando o Orca estiver disponível e pelo Terminal do sistema caso contrário, sempre com lista de argumentos | `SessionActions.swift` | Conversa volta no ponto em que parou |
-| 2.6 | Apagar worktree morta ou vazia: pasta para a Lixeira e `git worktree prune`; nas do Orca, `orca worktree rm` depois de salvar os ignorados relevantes. Desfazer restaura da Lixeira e repara o vínculo | `WorktreeActions.swift` | Teste em repositório temporário: `.env` sobrevive na Lixeira e o desfazer devolve a worktree funcionando |
-| 2.7 | Retorno na linha: confirmação, o que liberou, desfazer, erro com a saída do comando | `ItemRow.swift`, `FeedbackRow.swift` | Os três fluxos do vídeo funcionam de verdade |
+| 2.6 | Apagar worktree morta ou vazia: pasta para a Lixeira e registro retirado, inclusive nas do Orca. Desfazer traz pasta e registro de volta | `WorktreeActions.swift` | Teste em repositório temporário: `.env` sobrevive na Lixeira e o desfazer devolve a worktree funcionando |
+| 2.7 | Retorno na linha: confirmação, o que liberou, desfazer, erro com a saída do comando | `ActionRow.swift` | Os três fluxos do vídeo funcionam de verdade |
 | 2.8 | Tela de histórico com retomar | `HistoryView.swift` | Lista as ações do dia |
 
 ## Fase 3: fechar tarefa

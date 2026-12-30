@@ -5,6 +5,7 @@ struct PopoverView: View {
     let monitor: RondaMonitor
     var maxBodyHeight = Self.availableHeight
     var startsExpanded = false
+    @State var showsHistory = false
     @State private var contentHeight: CGFloat = 0
     @State private var hasMoreBelow = false
 
@@ -14,10 +15,10 @@ struct PopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             if let board = monitor.board {
-                HeaderView(board: board)
+                if showsHistory { HistoryHeader { showsHistory = false } } else { HeaderView(board: board) }
                 separator
                 ScrollView {
-                    content(board)
+                    Group { if showsHistory { HistoryView(monitor: monitor) } else { content(board) } }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
                 .frame(height: min(contentHeight, maxBodyHeight))
@@ -33,7 +34,7 @@ struct PopoverView: View {
                 }
                 .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 4 } action: { hasMoreBelow = $1 }
                 separator
-                FooterView(monitor: monitor, board: board)
+                FooterView(monitor: monitor, board: board, showsHistory: $showsHistory)
             } else {
                 loading
             }
@@ -48,7 +49,7 @@ struct PopoverView: View {
 
     private func content(_ board: Board) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(board.groups) { ProjectGroupView(group: $0, isExpanded: startsExpanded) }
+            ForEach(board.groups) { ProjectGroupView(monitor: monitor, group: $0, isExpanded: startsExpanded) }
             if !board.repeated.isEmpty {
                 SectionHeader(title: "Repetidos entre sessões").foregroundStyle(Theme.mudo)
                 ForEach(board.repeated) { ItemRow(row: $0) }
@@ -70,9 +71,28 @@ struct PopoverView: View {
     }
 }
 
+private struct HistoryHeader: View {
+    let back: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 12, weight: .bold)).frame(width: 24, height: 24).contentShape(.rect) }
+                .buttonStyle(QuietButtonStyle())
+                .keyboardShortcut(.cancelAction)
+                .help("Voltar (Esc)")
+                .accessibilityLabel("Voltar")
+            Text("Histórico").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+}
+
 private struct FooterView: View {
     let monitor: RondaMonitor
     let board: Board
+    @Binding var showsHistory: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -83,6 +103,9 @@ private struct FooterView: View {
             }
             Text(status).foregroundStyle(Theme.mudo).lineLimit(1)
             Spacer(minLength: 0)
+            Button { showsHistory.toggle() } label: { Text("Histórico").frame(height: 24).contentShape(.rect) }
+                .keyboardShortcut("y")
+                .help("O que a Ronda já fez, com como desfazer (⌘Y)")
             Button { monitor.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 24, height: 24).contentShape(.rect) }
                 .disabled(monitor.isScanning)
                 .keyboardShortcut("r")

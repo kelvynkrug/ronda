@@ -11,13 +11,13 @@ struct OrphansView: View {
     var body: some View {
         if !orphans.isEmpty || !kept.isEmpty { SectionHeader(title: "Órfãos").foregroundStyle(Theme.mudo) }
         ForEach(orphans) { row in
-            ItemRow(row: row) { button("checkmark.circle", "Manter sempre: não listar de novo") { monitor.setKept(row, true) } }
+            ItemRow(row: row) { _ in button("checkmark.circle", "Manter sempre: não listar de novo") { monitor.setKept(row, true) } }
         }
         if !kept.isEmpty {
             Disclosure(title: Format.count(kept.count, "mantido por você", "mantidos por você"), isExpanded: $showsKept)
             if showsKept {
                 ForEach(kept) { row in
-                    ItemRow(row: row) { button("arrow.uturn.backward", "Voltar a listar") { monitor.setKept(row, false) } }
+                    ItemRow(row: row) { _ in button("arrow.uturn.backward", "Voltar a listar") { monitor.setKept(row, false) } }
                 }
             }
         }

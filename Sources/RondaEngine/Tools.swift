@@ -36,6 +36,8 @@ public struct Tools: Sendable {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchPath.joined(separator: ":")
         env["HOME"] = NSHomeDirectory()
+        // Aberta de um terminal de outra conta, a Ronda passaria essa conta adiante.
+        env["CLAUDE_CONFIG_DIR"] = nil
         return env
     }
 }

@@ -41,7 +41,7 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         )]))
         #expect(board.groups[0].rows.map(\.tone) == [.live, .attention, .safe, .attention])
         #expect(board.groups[0].quietSummary == "2 sessões e 2 worktrees sem pendência, 1 worktree sem veredito")
-        #expect(board.groups[0].rows[0].detail == "no ar há 1 min · CPU 4%")
+        #expect(board.groups[0].rows[0].detail == "1 container · no ar há 1 min")
         #expect(board.groups[0].rows[3].detail == "sem commit · 2 arquivos soltos")
     }
 
@@ -81,7 +81,7 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         let row = DockerCollector.ContainerRow(id: "a", name: "a", project: "s", workingDir: "/a", supabaseDir: "")
         let stacks = DockerCollector.group(rows: [row], usage: [:], starts: ["a": now - 60])
         let shown = Board(snapshot([project("a", stacks: stacks)])).groups[0].rows[0]
-        #expect(shown.bytes == nil && shown.detail == "no ar há 1 min")
+        #expect(shown.bytes == nil && shown.detail == "1 container · no ar há 1 min")
     }
 
     /// Sessão ocupada não é "sem uso", mas um comando esquecido há dias merece aparecer.
@@ -144,6 +144,53 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
     @Test func formats() {
         #expect(Format.size(1_073_741_824 * 3 / 2) == "1,5 GB" && Format.size(5_242_880) == "5 MB")
         #expect(Format.elapsed(from: now - 3 * day, to: now) == "3 d" && Format.elapsed(from: now - day - 7200, to: now) == "1 d 2 h")
+    }
+}
+
+@Suite struct BoardActionTests {
+    private func session(_ pid: Int32, status: String = "idle", idleDays: Double = 3) -> AgentSession {
+        var session = AgentSession(pid: pid, agent: .claude, startedAt: now - 900_000, memoryBytes: 1, processCount: 1)
+        session.status = status
+        session.lastActivity = now - idleDays * 86400
+        session.isResumable = true
+        return session
+    }
+
+    private func board(_ sessions: [AgentSession], _ worktrees: [Worktree] = [], holding: Set<String> = [], previous: Board? = nil) -> Board {
+        let project = Project(name: "p", path: "/p", sessions: sessions, stacks: [], worktrees: worktrees)
+        let memory = SystemMemory(totalBytes: 1, usedBytes: 1, swapUsedBytes: 0, pressure: .normal)
+        return Board(Snapshot(generatedAt: now, memory: memory, projects: sessions.isEmpty && worktrees.isEmpty ? [] : [project], repeatedCommands: [], orphans: [], warnings: []), holding: holding, previous: previous)
+    }
+
+    @Test func onlySafeActionsAreRecommendedAndRiskAsksFirst() throws {
+        let idle = try #require(board([session(1)]).groups[0].rows[0].action)
+        #expect(idle.title == "Hibernar" && idle.isRecommended && idle.confirmation == nil)
+        let running = try #require(board([session(1, status: "shell")]).groups[0].rows[0].action)
+        #expect(!running.isRecommended && running.confirmation == "Tem um comando rodando. Hibernar mesmo assim?")
+        var holder = session(1)
+        holder.backgroundSession = "outra"
+        #expect(board([holder]).groups[0].rows[0].action == nil)
+    }
+
+    @Test func worktreeOnlyHasActionWhenDisposableAndNamesWhatGitDoesNotKeep() throws {
+        func worktree(_ state: WorktreeState, _ ignored: [String] = []) -> Worktree {
+            Worktree(path: "/w", repository: "/p", branch: "b", state: state, looseFiles: 0, ignoredFiles: ignored, processesInside: 0)
+        }
+        for state in WorktreeState.allCases {
+            let group = board([], [worktree(state)]).groups[0]
+            #expect(((group.rows + group.quiet)[0].action != nil) == state.isDisposable)
+        }
+        let row = board([], [worktree(.dead, [".env", "a", "b", "c", "d"])]).groups[0].rows[0]
+        #expect(row.detail == "já na main · 5 ignorados")
+        #expect(row.action?.isRecommended == false && row.action?.confirmation == "Vão junto arquivos fora do git: .env, a, b e mais 2. Apagar?")
+    }
+
+    @Test func rowInActionStaysInPlaceAfterTheItemIsGone() {
+        let before = board([session(1), session(2), session(3)]), held = before.groups[0].rows[1]
+        let after = board([session(1), session(3)], holding: [held.id], previous: before)
+        #expect(after.groups[0].rows == before.groups[0].rows)
+        #expect(board([], holding: [held.id], previous: before).groups.map(\.rows) == [[held]])
+        #expect(board([session(1), session(3)], previous: after).groups[0].rows.count == 2)
     }
 }
 

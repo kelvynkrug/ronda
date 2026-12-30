@@ -8,6 +8,15 @@ public struct Snapshot: Codable, Sendable, Equatable {
     public var orphans: [Orphan]
     /// Fontes que não puderam ser lidas. Lista vazia significa leitura completa.
     public var warnings: [String]
+
+    func target(of row: Board.Row) -> ActionTarget? {
+        for project in projects {
+            if let stack = project.stacks.first(where: { Board.rowId($0) == row.id }) { return .stack(stack) }
+            if let session = project.sessions.first(where: { Board.rowId($0) == row.id }) { return .session(session) }
+            if let worktree = project.worktrees.first(where: { Board.rowId($0) == row.id }) { return .worktree(worktree) }
+        }
+        return nil
+    }
 }
 
 public struct SystemMemory: Codable, Sendable, Equatable {
@@ -52,6 +61,30 @@ public struct AgentSession: Codable, Sendable, Equatable {
     public var status: String?
     public var lastActivity: Date?
     public var configDir: String?
+    /// Identificador que o `claude stop` aceita, só nas sessões em segundo plano.
+    public var jobId: String?
+    /// A conversa está gravada em disco e pode ser aberta de novo.
+    public var isResumable = false
+
+    /// Pasta em que a conversa foi aberta, que é onde ela pode ser retomada.
+    public var projectDirectory: String?
+
+    /// Sessão em segundo plano que depende do serviço aberto por esta. Não há garantia de que ela sobreviva sem esta.
+    public var backgroundSession: String?
+    /// Comandos que o agente deixou rodando.
+    public var openCommands = 0
+
+    /// O que o usuário precisa saber antes de encerrar. `nil` quando não há risco.
+    var closingWarning: String? {
+        let doing: String? = switch status {
+        case "busy": "Está trabalhando agora"
+        case "shell": "Tem um comando rodando"
+        case "waiting": "Está esperando você"
+        default: openCommands > 0 ? "Deixou " + Format.count(openCommands, "comando aberto", "comandos abertos") : nil
+        }
+        let warnings = [doing, isResumable ? nil : "A conversa não pode ser retomada pela Ronda"].compactMap(\.self)
+        return warnings.isEmpty ? nil : warnings.joined(separator: ". ") + (isResumable ? ". Hibernar mesmo assim?" : ". Encerrar mesmo assim?")
+    }
 }
 
 public struct DockerContainer: Codable, Sendable, Equatable {
@@ -61,6 +94,8 @@ public struct DockerContainer: Codable, Sendable, Equatable {
     /// `nil` quando o consumo ainda não foi lido.
     public var memoryBytes: UInt64?
     public var cpuPercent: Double?
+    /// Criado com `--rm`: o Docker o apaga ao parar.
+    public var isTemporary = false
 }
 
 public struct DockerStack: Codable, Sendable, Equatable {
@@ -72,6 +107,11 @@ public struct DockerStack: Codable, Sendable, Equatable {
     public var cpuPercent: Double { containers.reduce(0) { $0 + ($1.cpuPercent ?? 0) } }
     public var hasUsage: Bool { containers.contains { $0.memoryBytes != nil } }
     public var startedAt: Date? { containers.compactMap(\.startedAt).min() }
+
+    var stoppingWarning: String? {
+        let lost = containers.filter(\.isTemporary).count
+        return lost == 0 ? nil : Format.count(lost, "container temporário será apagado", "containers temporários serão apagados") + " ao parar. Parar mesmo assim?"
+    }
 }
 
 public struct Worktree: Codable, Sendable, Equatable {

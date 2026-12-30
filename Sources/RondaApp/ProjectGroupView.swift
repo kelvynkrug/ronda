@@ -2,6 +2,7 @@ import RondaEngine
 import SwiftUI
 
 struct ProjectGroupView: View {
+    let monitor: RondaMonitor
     let group: Board.Group
     @State var isExpanded = false
 
@@ -17,10 +18,10 @@ struct ProjectGroupView: View {
             .accessibilityValue(isExpanded ? "aberto" : "fechado")
         } else {
             SectionHeader(title: group.title, weight: weight).foregroundStyle(Theme.mudo)
-            ForEach(group.rows) { ItemRow(row: $0) }
+            ForEach(group.rows) { ActionRow(monitor: monitor, row: $0) }
             if !group.quiet.isEmpty { Disclosure(title: group.quietSummary, isExpanded: $isExpanded) }
         }
-        if isExpanded { ForEach(group.quiet) { ItemRow(row: $0) } }
+        if isExpanded { ForEach(group.quiet) { ActionRow(monitor: monitor, row: $0) } }
     }
 
     private var weight: String {

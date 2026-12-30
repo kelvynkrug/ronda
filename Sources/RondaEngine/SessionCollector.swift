@@ -11,10 +11,12 @@ public struct SessionFile: Decodable, Sendable {
     var procStart: String?
     var startedAt: Double?
     var updatedAt: Double?
+    var jobId: String?
     var configDir: String?
+    var hasTranscript = false
 
     private enum CodingKeys: String, CodingKey {
-        case pid, sessionId, cwd, name, kind, status, procStart, startedAt, updatedAt
+        case pid, sessionId, cwd, name, kind, status, procStart, startedAt, updatedAt, jobId
     }
 
     public init(from decoder: Decoder) throws {
@@ -29,6 +31,16 @@ public struct SessionFile: Decodable, Sendable {
         procStart = try? c.decode(String.self, forKey: .procStart)
         startedAt = try? c.decode(Double.self, forKey: .startedAt)
         updatedAt = try? c.decode(Double.self, forKey: .updatedAt)
+        jobId = try? c.decode(String.self, forKey: .jobId)
+    }
+
+    /// Onde o Claude grava a conversa: a pasta de trabalho com tudo que não é letra ou número trocado por hífen.
+    fileprivate var transcript: String? {
+        guard let configDir, let cwd, let sessionId else { return nil }
+        let folder = String(cwd.utf16.map { unit in
+            Character(UnicodeScalar(unit).flatMap { $0.isASCII && $0.properties.isAlphabetic || ("0"..."9").contains($0) ? $0 : nil } ?? "-")
+        })
+        return "\(configDir)/projects/\(folder)/\(sessionId).jsonl"
     }
 
     /// Confere se o arquivo é deste processo, e não de um anterior que usou o mesmo pid.
@@ -72,6 +84,7 @@ public enum SessionCollector {
                 guard let data = FileManager.default.contents(atPath: folder + "/" + name),
                       var file = try? JSONDecoder().decode(SessionFile.self, from: data) else { return nil }
                 file.configDir = dir
+                file.hasTranscript = file.transcript.map { FileManager.default.fileExists(atPath: $0) } ?? false
                 return file
             }
         }
@@ -105,6 +118,8 @@ public enum SessionCollector {
         let sessions = roots.map { item -> AgentSession in
             let process = item.process, file = fileByPid[process.pid]
             let members = tree.subtree(of: process.pid, excluding: rootPids)
+            let services = tree.subtree(of: process.pid).filter(isDaemon)
+            let dependent = services.lazy.flatMap { tree.subtree(of: $0.pid) }.first { rootPids.contains($0.pid) && $0.pid != process.pid }
             owned.formUnion(members.map(\.pid))
             for child in tree.children(of: process.pid) where !rootPids.contains(child.pid) && isHelper(child) {
                 let bytes = tree.subtree(of: child.pid, excluding: rootPids).reduce(0) { $0 + $1.memoryBytes }
@@ -116,7 +131,10 @@ public enum SessionCollector {
                 cpuSeconds: members.reduce(0) { $0 + $1.cpuSeconds },
                 host: host(of: process, in: tree),
                 sessionId: file?.sessionId, name: file?.name, kind: file?.kind, status: file?.status,
-                lastActivity: file?.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }, configDir: file?.configDir
+                lastActivity: file?.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }, configDir: file?.configDir,
+                jobId: file?.jobId, isResumable: file?.hasTranscript ?? false, projectDirectory: file?.cwd,
+                backgroundSession: dependent.map { fileByPid[$0.pid]?.name ?? "pid \($0.pid)" },
+                openCommands: tree.children(of: process.pid).filter { !rootPids.contains($0.pid) && ProcessNames.shells.contains($0.invokedName) }.count
             )
         }
 
@@ -133,6 +151,12 @@ public enum SessionCollector {
             repeated: repeated.sorted { ($0.memoryBytes, $1.name) > ($1.memoryBytes, $0.name) },
             ownedPids: owned
         )
+    }
+
+    /// Serviço que mantém as sessões em segundo plano de uma conta.
+    static func isDaemon(_ process: ProcessSample) -> Bool {
+        guard let (agent, arguments) = agentCommand(of: process) else { return false }
+        return agent == .claude && arguments.first == "daemon"
     }
 
     static func agent(of process: ProcessSample) -> AgentSession.Agent? {

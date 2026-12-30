@@ -7,7 +7,7 @@ enum Main {
     @MainActor static func main() {
         #if DEBUG
         if let index = CommandLine.arguments.firstIndex(of: "--captura"), index + 1 < CommandLine.arguments.count {
-            return Capture.run(to: CommandLine.arguments[index + 1], expanded: CommandLine.arguments.contains("--aberto"))
+            return Capture.run(to: CommandLine.arguments[index + 1], expanded: CommandLine.arguments.contains("--aberto"), states: CommandLine.arguments.contains("--estados"))
         }
         #endif
         RondaApp.main()

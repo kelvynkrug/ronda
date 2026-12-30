@@ -16,9 +16,19 @@ public struct Board: Sendable, Equatable {
         public var bytes: UInt64?
         /// Caminho ou contexto completo, para a dica ao passar o mouse.
         public var help: String?
+        public var action: Action?
 
         public var isDisk: Bool { kind == .worktree }
         public var needsAttention: Bool { tone == .safe || tone == .attention }
+    }
+
+    public struct Action: Sendable, Equatable {
+        public var title: String
+        /// Só o que pode sair sem perda ganha o botão cheio.
+        public var isRecommended: Bool
+        /// Pergunta feita antes de agir. `nil` quando não há o que confirmar.
+        public var confirmation: String?
+        public var help: String
     }
 
     public struct Group: Identifiable, Sendable, Equatable {
@@ -65,7 +75,8 @@ public struct Board: Sendable, Equatable {
     public var warnings: [String]
 
     /// Com `previous`, quem já estava na tela fica no lugar: reordenar a cada amostra faria as linhas pularem.
-    public init(_ snapshot: Snapshot, keeping: Set<String> = [], previous: Board? = nil) {
+    /// Linhas em `holding` ficam como estavam mesmo que o item já tenha sumido, para mostrar o retorno da ação no lugar.
+    public init(_ snapshot: Snapshot, keeping: Set<String> = [], holding: Set<String> = [], previous: Board? = nil) {
         let now = snapshot.generatedAt
         memory = snapshot.memory
         reclaimableBytes = snapshot.reclaimableBytes
@@ -75,7 +86,7 @@ public struct Board: Sendable, Equatable {
         remote = worktrees.compactMap(\.lastFetch).min().map(Remote.read) ?? (worktrees.isEmpty ? .none : .unconfirmed)
 
         let old = Dictionary((previous?.groups ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let fresh = snapshot.projects.map { project in
+        var fresh = snapshot.projects.map { project in
             let rows = project.stacks.map { Self.row($0, now) } + project.sessions.map { Self.row($0, now) }
                 + project.worktrees.map(Self.row)
             let id = project.path ?? ProjectGrouper.noProject, before = old[id]
@@ -85,6 +96,15 @@ public struct Board: Sendable, Equatable {
                 id: id, title: project.name, memoryBytes: project.memoryBytes, diskBytes: project.diskBytes,
                 rows: Self.stable(shown, before?.rows), quiet: Self.stable(rows.filter { !shown.contains($0) }, before?.quiet)
             )
+        }
+        for before in previous?.groups ?? [] where (before.rows + before.quiet).contains(where: { holding.contains($0.id) }) {
+            let index = fresh.firstIndex { $0.id == before.id } ?? fresh.count
+            if index == fresh.count { fresh.append(Group(id: before.id, title: before.title, memoryBytes: 0, diskBytes: 0, rows: [], quiet: [])) }
+            func hold(_ rows: [Row], _ old: [Row]) -> [Row] {
+                Self.stable(rows.filter { !holding.contains($0.id) } + old.filter { holding.contains($0.id) }, old)
+            }
+            fresh[index].rows = hold(fresh[index].rows, before.rows)
+            fresh[index].quiet = hold(fresh[index].quiet, before.quiet)
         }
         groups = Self.stable(fresh, previous?.groups)
 
@@ -127,8 +147,12 @@ public struct Board: Sendable, Equatable {
         let containers = Format.count(stack.containers.count, "container", "containers")
         let age = stack.startedAt.map { "no ar há \(Format.elapsed(from: $0, to: now))" }
         return Row(
-            id: "stack|\(stack.name)", kind: .stack, title: "\(stack.name) · \(containers)", detail: [age, stack.hasUsage ? "CPU \(Int(stack.cpuPercent.rounded()))%" : nil].compactMap(\.self).joined(separator: " · "),
-            tone: stack.isStale(at: now) ? .attention : .live, bytes: stack.hasUsage ? stack.memoryBytes : nil, help: stack.path.map(short)
+            id: rowId(stack), kind: .stack, title: stack.name, detail: [containers, age].compactMap(\.self).joined(separator: " · "),
+            tone: stack.isStale(at: now) ? .attention : .live, bytes: stack.hasUsage ? stack.memoryBytes : nil, help: [stack.hasUsage ? "CPU \(Int(stack.cpuPercent.rounded()))%" : nil, stack.path.map(short)].compactMap(\.self).joined(separator: "\n"),
+            action: Action(
+                title: "Parar", isRecommended: stack.isStale(at: now) && stack.stoppingWarning == nil, confirmation: stack.stoppingWarning,
+                help: "Para \(containers)." + (stack.stoppingWarning == nil ? " Nada é apagado e dá para subir de novo." : "")
+            )
         )
     }
 
@@ -147,11 +171,17 @@ public struct Board: Sendable, Equatable {
         default: (idle, .quiet)
         }
         return Row(
-            id: "sessao|\(session.pid)|\(session.startedAt.timeIntervalSince1970)", kind: .session,
+            id: rowId(session), kind: .session,
             title: session.name ?? "Sessão \(agent)",
             detail: ([state] + (session.name == nil ? [] : [agent]) + (session.kind == "bg" ? ["segundo plano"] : [])).joined(separator: " · "),
             tone: tone, bytes: session.memoryBytes,
             help: [session.cwd.map(short), session.host.map { "aberta em \($0)" }, "pid \(session.pid)"].compactMap(\.self).joined(separator: ", ")
+                + (session.backgroundSession.map { "\nNão dá para encerrar agora: mantém aberta a sessão em segundo plano \($0)." } ?? ""),
+            action: session.backgroundSession != nil ? nil : Action(
+                title: session.isResumable ? "Hibernar" : "Encerrar", isRecommended: session.isStale(at: now) && session.closingWarning == nil,
+                confirmation: session.closingWarning,
+                help: session.isResumable ? "Encerra a sessão e o que ela abriu. A conversa fica salva para retomar." : "Encerra a sessão e o que ela abriu."
+            )
         )
     }
 
@@ -159,19 +189,35 @@ public struct Board: Sendable, Equatable {
         let loose = Format.count(worktree.looseFiles, "arquivo solto", "arquivos soltos")
         let inside = Format.count(worktree.processesInside, "processo aberto", "processos abertos")
         let inUse = worktree.processesInside > 0
+        let clean = worktree.ignoredFiles.isEmpty ? "limpa" : Format.count(worktree.ignoredFiles.count, "ignorado", "ignorados")
         let (detail, tone): (String, Row.Tone) = switch worktree.state {
-        case .dead: ("já na main · limpa", .safe)
-        case .empty: ("nunca recebeu commit · limpa", .safe)
+        case .dead: ("já na main · \(clean)", .safe)
+        case .empty: ("nunca recebeu commit · \(clean)", .safe)
         case .doneInUse: ("já na main · \(inside)", .attention)
         case .uncommitted: inUse ? ("em uso agora · \(loose)", .live) : ("sem commit · \(loose)", .attention)
         case .alive: inUse ? ("em uso agora" + (worktree.reason == nil ? " · fora da main" : ""), .live) : ("tem commits fora da main", .quiet)
         case .unknown: (worktree.reason ?? "estado desconhecido", .unsure)
         }
         return Row(
-            id: "worktree|\(worktree.path)", kind: .worktree, title: worktree.branch ?? (worktree.path as NSString).lastPathComponent,
-            detail: detail, tone: tone, bytes: worktree.diskBytes, help: short(worktree.path)
+            id: rowId(worktree), kind: .worktree, title: worktree.branch ?? (worktree.path as NSString).lastPathComponent,
+            detail: detail, tone: tone, bytes: worktree.diskBytes, help: short(worktree.path),
+            action: worktree.state.isDisposable ? Action(
+                title: "Apagar", isRecommended: worktree.ignoredFiles.isEmpty, confirmation: ignoredWarning(worktree),
+                help: "Move a pasta para a Lixeira. A branch continua e dá para restaurar."
+            ) : nil
         )
     }
+
+    /// Arquivos ignorados não estão no git: depois de esvaziar a Lixeira, não há outra cópia.
+    private static func ignoredWarning(_ worktree: Worktree) -> String? {
+        guard !worktree.ignoredFiles.isEmpty else { return nil }
+        let names = worktree.ignoredFiles.prefix(3).joined(separator: ", "), rest = worktree.ignoredFiles.count - 3
+        return "Vão junto arquivos fora do git: \(names)\(rest > 0 ? " e mais \(rest)" : ""). Apagar?"
+    }
+
+    static func rowId(_ stack: DockerStack) -> String { "stack|\(stack.name)" }
+    static func rowId(_ session: AgentSession) -> String { "sessao|\(session.pid)|\(session.startedAt.timeIntervalSince1970)" }
+    static func rowId(_ worktree: Worktree) -> String { "worktree|\(worktree.path)" }
 
     /// Fim do caminho, que é a parte que identifica a pasta.
     private static func tail(_ path: String) -> String {

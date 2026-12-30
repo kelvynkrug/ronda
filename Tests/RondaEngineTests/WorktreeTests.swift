@@ -160,6 +160,12 @@ import Testing
         #expect(WorktreeCollector.discover(roots: [box.root], depth: 0).isEmpty)
     }
 
+    @Test func failedFetchIsExplainedInPlainWords() {
+        #expect(FetchPolicy.reason("remote: Repository not found.\nfatal: repository 'https://x/' not found") == "o repositório não existe mais no endereço configurado, ou sua conta não tem acesso a ele")
+        #expect(FetchPolicy.reason("ssh: Could not resolve hostname github.com") == "sem conexão com o servidor do git")
+        #expect(FetchPolicy.reason("algo novo\nlinha 2") == "não foi possível atualizar (algo novo linha 2)")
+    }
+
     @Test func fetchRunsOncePerWindow() async throws {
         let box = try await GitSandbox()
         let policy = FetchPolicy(shell: box.shell)

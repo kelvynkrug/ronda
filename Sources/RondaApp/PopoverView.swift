@@ -2,33 +2,45 @@ import RondaEngine
 import SwiftUI
 
 struct PopoverView: View {
+    enum Screen { case list, history, conversation }
+
     let monitor: RondaMonitor
-    var maxBodyHeight = Self.availableHeight
+    let conversation: Conversation
+    /// Fixa nas capturas. No app, acompanha a tela.
+    var height: CGFloat?
+    @State private var available = Self.availableHeight
+    var showsWarnings = false
     var startsExpanded = false
-    @State var showsHistory = false
+    @State var screen = Screen.list
     var shownGauge: Meter.Kind?
-    @State private var contentHeight: CGFloat = 0
     @State private var hasMoreBelow = false
 
-    /// Deixa espaço para o topo e a barra de menu.
-    private static var availableHeight: CGFloat { max(280, min(600, (NSScreen.main?.visibleFrame.height ?? 800) - 220)) }
-    /// A dica dos mostradores abre por cima da lista e precisa caber na janela.
-    private static let minimumHeight: CGFloat = 230
+    /// A mesma em todas as telas: a janela da barra de menu não encolhe junto com o conteúdo, e o que sobra dela fica transparente.
+    private static var availableHeight: CGFloat { max(440, min(760, (NSScreen.main?.visibleFrame.height ?? 800) - 24)) }
 
     var body: some View {
         VStack(spacing: 0) {
             if let board = monitor.board {
-                if showsHistory {
-                    HistoryHeader { showsHistory = false }
-                } else {
-                    HeaderView(monitor: monitor, board: board, showsHistory: $showsHistory)
+                switch screen {
+                case .history: HistoryHeader { screen = .list }
+                case .conversation: ConversationHeader(conversation: conversation) { screen = .list }
+                case .list:
+                    HeaderView(monitor: monitor, board: board, openHistory: { screen = .history }, isPinned: showsWarnings).zIndex(2)
                     GaugesView(gauges: board.gauges, trends: monitor.trends, shown: shownGauge).padding(.bottom, 6).zIndex(1)
                 }
-                ScrollView {
-                    Group { if showsHistory { HistoryView(monitor: monitor) } else { content(board) } }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        switch screen {
+                        case .list: content(board)
+                        case .history: HistoryView(monitor: monitor)
+                        case .conversation: ConversationView(monitor: monitor, conversation: conversation)
+                        }
+                    }
+                    .onChange(of: conversation.turns.last, initial: true) { show(conversation.turns.last, scroll) }
                 }
-                .frame(height: max(Self.minimumHeight, min(contentHeight, maxBodyHeight)))
+                // Cada tela começa na sua posição.
+                .id(screen)
+                .frame(maxHeight: .infinity)
                 .scrollBounceBehavior(.basedOnSize)
                 // A barra fixa do sistema tiraria os pesos do alinhamento; o esmaecido avisa que há mais.
                 .scrollIndicators(.never)
@@ -39,14 +51,28 @@ struct PopoverView: View {
                     }
                 }
                 .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 4 } action: { hasMoreBelow = $1 }
+                switch screen {
+                case .list: AskBar(conversation: conversation) { screen = .conversation }
+                case .conversation: AskField(conversation: conversation)
+                case .history: EmptyView()
+                }
             } else {
-                loading
+                loading.frame(maxHeight: .infinity)
             }
         }
-        .frame(width: Theme.largura)
+        .frame(width: Theme.largura, height: height ?? available)
+        // Ao abrir, a tela principal passa a ser a do popover, que pode estar em outro monitor.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in available = Self.availableHeight }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in available = Self.availableHeight }
         .foregroundStyle(Theme.texto)
         .background(LinearGradient(colors: [Theme.topo, Theme.fundo], startPoint: .top, endPoint: .init(x: 0.5, y: 0.45)))
         .preferredColorScheme(.dark)
+    }
+
+    /// Traz a última pergunta para o topo, com a resposta logo abaixo: uma resposta longa se lê do começo.
+    private func show(_ turn: Conversation.Turn?, _ scroll: ScrollViewProxy) {
+        guard screen == .conversation, let turn else { return }
+        DispatchQueue.main.async { scroll.scrollTo(turn.id, anchor: .top) }
     }
 
     private func content(_ board: Board) -> some View {
@@ -71,13 +97,13 @@ struct PopoverView: View {
         if isOpen {
             Text("Cada sessão abre a própria cópia, e o peso já está somado nela. Para liberar, hiberne sessões.")
                 .font(.system(size: 11.5)).foregroundStyle(Theme.mudo).padding(.horizontal, 10).padding(.bottom, 6)
-            Card { ForEach(rows) { ItemRow(row: $0, value: $0.value(.memory), share: (Double($0.bytes ?? 0) / max(peak, 1)).squareRoot()) { _ in EmptyView() } } }
+            Card { ForEach(rows) { ItemRow(row: $0, value: $0.value(.memory), share: (Double($0.bytes ?? 0) / max(peak, 1)).squareRoot()) { EmptyView() } } }
         }
     }
 
     private var loading: some View {
         VStack(spacing: 10) {
-            SpinningRadar()
+            SpinningRadar(size: 38)
             Text("Dando a primeira volta").font(Theme.rounded(14))
             Text("Lendo processos, containers e worktrees.").font(.system(size: 12)).foregroundStyle(Theme.mudo)
         }
@@ -86,12 +112,13 @@ struct PopoverView: View {
     }
 }
 
-private struct SpinningRadar: View {
+struct SpinningRadar: View {
+    let size: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTurning = false
 
     var body: some View {
-        RadarMark(size: 38)
+        RadarMark(size: size)
             .rotationEffect(.degrees(isTurning ? 360 : 0))
             .animation(reduceMotion ? nil : .linear(duration: 2.4).repeatForever(autoreverses: false), value: isTurning)
             .onAppear { isTurning = !reduceMotion }

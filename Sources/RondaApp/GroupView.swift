@@ -9,13 +9,12 @@ struct GroupView: View {
     @State private var showsQuiet = false
 
     private var isExpanded: Bool { startsExpanded || group.title.isEmpty || monitor.isExpanded(group.id, default: group.hasPending) }
-    private var color: Color { Theme.group(group, in: board) }
 
     var body: some View {
         // Sem agrupamento há um grupo só, e ele não precisa de título.
         if !group.title.isEmpty {
             SectionHeader(
-                title: group.title, color: color, weight: group.weight(board.arrangement.order), isExpanded: isExpanded,
+                title: group.title, weight: group.weight(board.arrangement.order), isExpanded: isExpanded,
                 needsAttention: !isExpanded && group.needsAttention, toggle: { monitor.setExpanded(group.id, !isExpanded) }
             ) {
                 if let closing = group.closing, !closing.isActive {
@@ -40,7 +39,7 @@ struct GroupView: View {
 
     private func row(_ row: Board.Row) -> some View {
         ActionRow(
-            monitor: monitor, row: row, tint: group.title.isEmpty ? Theme.provider(row.provider) : color,
+            monitor: monitor, row: row,
             value: row.value(board.arrangement.order), share: board.share(of: row)
         )
     }

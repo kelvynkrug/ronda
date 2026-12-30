@@ -12,6 +12,8 @@ public struct Snapshot: Codable, Sendable, Equatable {
     public var apps: [MachineApp] = []
     /// Máquina virtual e serviços do Docker, com os containers dentro. `nil` quando ele não está aberto.
     public var docker: Background?
+    /// O aplicativo do Docker, com o que para junto se ele for encerrado.
+    var dockerApp: MachineApp?
     public var background = Background()
 }
 

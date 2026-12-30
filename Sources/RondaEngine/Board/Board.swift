@@ -46,9 +46,19 @@ public struct Board: Sendable, Equatable {
     }
 
     public struct Action: Sendable, Equatable {
+        public enum Effect: Sendable, Equatable {
+            /// Encerra o item, com pergunta quando há risco.
+            case end
+            /// Não há o que encerrar com segurança: conta o que é e o que fazer.
+            case explain(String)
+            /// Mostra a pasta no Finder.
+            case reveal(String)
+        }
+
         public var title: String
+        public var effect = Effect.end
         /// Só o que pode sair sem perda ganha o botão cheio.
-        public var isRecommended: Bool
+        public var isRecommended = false
         /// Pergunta feita antes de agir. `nil` quando não há o que confirmar.
         public var confirmation: String?
         public var help: String
@@ -63,8 +73,6 @@ public struct Board: Sendable, Equatable {
         public var rows: [Row]
         /// Itens que não precisam de atenção agora, recolhidos numa linha só.
         public var quiet: [Row]
-        /// Provider do grupo, para a cor. `nil` quando o grupo é um projeto ou um tipo.
-        public var provider: Provider?
         /// Tarefas concluídas com algo ainda aberto. Mostram os próprios itens, que saem das linhas.
         public var tasks: [Batch] = []
         /// Encerrar o projeto: oferecido, em confirmação ou em andamento.
@@ -97,7 +105,7 @@ public struct Board: Sendable, Equatable {
             ].compactMap(\.self)
             return [
                 parts.isEmpty ? nil : parts.joined(separator: " e ") + " sem pendência",
-                unsure > 0 ? (parts.isEmpty ? Format.count(unsure, "worktree", "worktrees") : "\(unsure)") + " sem veredito" : nil,
+                unsure > 0 ? (worktrees > 0 ? "\(unsure)" : Format.count(unsure, "worktree", "worktrees")) + " sem veredito" : nil,
             ].compactMap(\.self).joined(separator: ", ")
         }
     }
@@ -129,7 +137,7 @@ public struct Board: Sendable, Equatable {
 
     /// Quantas linhas um grupo que não é projeto mostra antes de recolher o resto.
     private static let visibleRows = 8, visibleApps = 5
-    static let machine = "maquina"
+    static let machine = "maquina", dockerId = "docker"
 
     /// Com `previous`, quem já estava na tela fica no lugar: reordenar a cada amostra faria as linhas pularem.
     /// Linhas em `holding` ficam como estavam mesmo que o item já tenha sumido, para mostrar o retorno da ação no lugar.
@@ -153,7 +161,7 @@ public struct Board: Sendable, Equatable {
         var fresh: [Group], offered: [Batch] = []
         if arrangement.grouping == .project {
             fresh = Self.projectGroups(snapshot, arrangement.order, hidden: swept, holding: holding, batches: batches, previous: previous)
-            if !own.isEmpty { fresh.append(Self.group(Self.machine, Provider.machine.title, own, arrangement.order, visible: Self.visibleApps, provider: .machine, previous)) }
+            if !own.isEmpty { fresh.append(Self.group(Self.machine, Provider.machine.title, own, arrangement.order, visible: Self.visibleApps, previous)) }
         } else {
             let closed = swept.union(batches.values.filter { $0.kind != .sweep }.flatMap(\.covered))
             offered = snapshot.projects.flatMap { Self.tasks($0, now, batches: batches, taken: closed.union(holding)) }
@@ -225,10 +233,10 @@ public struct Board: Sendable, Equatable {
         let cores = Double(max(ProcessInfo.processInfo.activeProcessorCount, 1))
         let rows = project.stacks.map { row($0, now, cores, isStale: project.isStale($0, at: now)) } + project.sessions.map { row($0, now) } + project.worktrees.map { row($0, now) }
         guard named, project.path != nil else { return rows }
-        // Fora do agrupamento por projeto, a linha precisa dizer de quem é.
+        // Fora do agrupamento por projeto, a linha precisa dizer de quem é. Vem no fim, para um nome comprido não esconder o estado.
         return rows.map { row in
             var row = row
-            if row.title != project.name { row.detail = "\(project.name) · \(row.detail)" }
+            if row.title != project.name { row.detail += " · \(project.name)" }
             return row
         }
     }
@@ -262,27 +270,27 @@ public struct Board: Sendable, Equatable {
     private static func looseGroups(_ rows: [Row], _ arrangement: Arrangement, _ previous: Board?) -> [Group] {
         switch arrangement.grouping {
         case .project: []
-        case .none: rows.isEmpty ? [] : [group("tudo", "", rows, arrangement.order, visible: 40, provider: nil, previous)]
+        case .none: rows.isEmpty ? [] : [group("tudo", "", rows, arrangement.order, visible: 40, previous)]
         case .provider: Provider.allCases.compactMap { provider in
             let own = rows.filter { $0.provider == provider }
-            return own.isEmpty ? nil : group("provider|\(provider.rawValue)", provider.title, own, arrangement.order, visible: visibleRows, provider: provider, previous)
+            return own.isEmpty ? nil : group("provider|\(provider.rawValue)", provider.title, own, arrangement.order, visible: visibleRows, previous)
         }
         case .kind:
             [("Sessões de agente", [Row.Kind.session]), ("Docker", [.stack]), ("Worktrees", [.worktree]), ("Apps do Mac", [.app, .background])].compactMap { title, kinds in
                 let own = rows.filter { kinds.contains($0.kind) }
-                return own.isEmpty ? nil : group("tipo|\(title)", title, own, arrangement.order, visible: visibleRows, provider: own[0].provider, previous)
+                return own.isEmpty ? nil : group("tipo|\(title)", title, own, arrangement.order, visible: visibleRows, previous)
             }
         }
     }
 
     /// Grupo que mostra os maiores e recolhe o resto. Quem já está à vista não some só porque outro cresceu.
-    private static func group(_ id: String, _ title: String, _ rows: [Row], _ order: Arrangement.Order, visible: Int, provider: Provider?, _ previous: Board?) -> Group {
+    private static func group(_ id: String, _ title: String, _ rows: [Row], _ order: Arrangement.Order, visible: Int, _ previous: Board?) -> Group {
         let before = previous?.groups.first { $0.id == id }, ordered = stable(sorted(rows, order), before.map { $0.rows + $0.quiet })
         // Recolher um item só gastaria a mesma linha.
         let visible = ordered.count == visible + 1 ? visible + 1 : visible
         return Group(
             id: id, title: title, memoryBytes: rows.filter { !$0.isDisk }.reduce(0) { $0 + ($1.bytes ?? 0) }, diskBytes: rows.filter(\.isDisk).reduce(0) { $0 + ($1.bytes ?? 0) },
-            cpu: rows.reduce(0) { $0 + ($1.cpu ?? 0) }, rows: Array(ordered.prefix(visible)), quiet: Array(ordered.dropFirst(visible)), provider: provider
+            cpu: rows.reduce(0) { $0 + ($1.cpu ?? 0) }, rows: Array(ordered.prefix(visible)), quiet: Array(ordered.dropFirst(visible))
         )
     }
 
@@ -322,6 +330,14 @@ public struct Board: Sendable, Equatable {
 
     // MARK: linhas
 
+    /// Todos os itens do retrato, um por linha, sem depender do agrupamento, do que está recolhido nem dos lotes.
+    static func catalog(_ snapshot: Snapshot) -> [(project: String?, row: Row)] {
+        snapshot.projects.flatMap { project in rows(project, snapshot.generatedAt).map { (project.path == nil ? nil : project.name, $0) } } + machineRows(snapshot).map { (nil, $0) }
+    }
+
+    /// Lote que está na tela, oferecido ou em andamento.
+    func batch(_ id: String) -> Batch? { ([sweep].compactMap(\.self) + cards + groups.flatMap(\.tasks)).first { $0.id == id } }
+
     /// O pid muda a cada vez que o processo sobe, então a escolha vale pelo nome, pela pasta e pelo comando.
     static func keepKey(_ orphan: Orphan) -> String { "\(orphan.name)|\(orphan.cwd ?? "")|\(orphan.fingerprint)" }
 
@@ -344,25 +360,32 @@ public struct Board: Sendable, Equatable {
                 detail: Format.count(app.processCount, "processo", "processos") + (app.hostedSessions > 0 ? " · " + Format.count(app.hostedSessions, "sessão nele", "sessões nele") : ""),
                 tone: .quiet, bytes: app.memoryBytes, cpu: app.cpuPercent, provider: Provider(app), help: short(app.path),
                 action: app.canQuit ? Action(
-                    title: "Sair", isRecommended: false, confirmation: app.quittingWarning,
+                    title: "Sair", confirmation: app.quittingWarning,
                     help: "Pede ao app para sair, como o ⌘Q. Se houver algo sem salvar, ele mesmo pergunta."
-                ) : nil
+                ) : Action(title: "Ver", effect: .explain(app.explanation), help: "O que é e por que não dá para fechar por aqui")
             )
         }
         if let docker = snapshot.docker {
             let stacks = snapshot.projects.flatMap(\.stacks), used = stacks.reduce(0) { $0 + $1.memoryBytes }
             let cores = Double(max(snapshot.load.cores, 1)), spent = stacks.reduce(0) { $0 + $1.cpuPercent } / cores
             rows.append(Row(
-                id: "docker", kind: .background, title: "Docker, além dos containers", detail: "de \(Format.size(docker.memoryBytes)) reservados", tone: .quiet,
+                id: dockerId, kind: .background, title: "Docker, além dos containers", detail: "de \(Format.size(docker.memoryBytes)) reservados", tone: .quiet,
                 bytes: docker.memoryBytes - min(used, docker.memoryBytes), cpu: docker.cpuPercent.map { max(0, $0 - spent) }, provider: .docker,
-                help: "A máquina virtual do Docker guarda memória mesmo quando os containers não usam. Ela só devolve tudo quando o Docker é reiniciado."
+                help: "A máquina virtual do Docker guarda memória mesmo quando os containers não usam. Ela só devolve tudo quando o Docker é encerrado.",
+                action: snapshot.dockerApp.map {
+                    Action(title: "Encerrar", confirmation: $0.quittingWarning, help: "Encerra o Docker inteiro e libera até \(Format.size(docker.memoryBytes)).")
+                } ?? Action(title: "Ver", effect: .explain("É a memória que a máquina virtual guarda além do que os containers usam. Para devolver, encerre o programa que roda o Docker."), help: "O que é")
             ))
         }
         if snapshot.background.processCount > 0 {
             rows.append(Row(
                 id: "segundo-plano", kind: .background, title: "Segundo plano", detail: Format.count(snapshot.background.processCount, "processo", "processos"),
                 tone: .quiet, bytes: snapshot.background.memoryBytes, cpu: snapshot.background.cpuPercent,
-                help: "Soma dos seus processos sem um app para mostrar. Os do próprio sistema não entram. A Ronda não mexe neles."
+                help: "Soma dos seus processos sem um app para mostrar. Os do próprio sistema não entram.",
+                action: Action(
+                    title: "Ver", effect: .explain("Processos soltos, sem um app por trás" + MachineApp.list(snapshot.background.largest) + ". A Ronda não os encerra porque não dá para saber o que depende deles"),
+                    help: "Os maiores processos desta soma"
+                )
             ))
         }
         return rows
@@ -403,7 +426,9 @@ public struct Board: Sendable, Equatable {
             tone: tone, bytes: session.memoryBytes, cpu: session.cpuPercent, since: session.isRunning ? nil : session.lastActivity ?? session.startedAt, provider: Provider(session.agent),
             help: [session.cwd.map(short), session.host.map { "aberta em \($0)" }, "pid \(session.pid)"].compactMap(\.self).joined(separator: ", ")
                 + (session.backgroundSession.map { "\nNão dá para encerrar agora: mantém aberta a sessão em segundo plano \($0)." } ?? ""),
-            action: session.backgroundSession != nil ? nil : Action(
+            action: session.backgroundSession.map {
+                Action(title: "Ver", effect: .explain("Mantém aberta a sessão em segundo plano \($0). Encerre aquela primeiro, e esta passa a poder ser encerrada"), help: "Por que não dá para encerrar agora")
+            } ?? Action(
                 title: session.isResumable ? "Hibernar" : "Encerrar", isRecommended: session.isStale(at: now) && session.closingWarning == nil,
                 confirmation: session.closingWarning,
                 help: session.isResumable ? "Encerra a sessão e o que ela abriu. A conversa fica salva para retomar." : "Encerra a sessão e o que ela abriu."
@@ -433,8 +458,17 @@ public struct Board: Sendable, Equatable {
             action: worktree.state.isDisposable ? Action(
                 title: "Apagar", isRecommended: worktree.ignoredFiles.isEmpty && worktree.isLeftover(at: now), confirmation: ignoredWarning(worktree),
                 help: "Move a pasta para a Lixeira. A branch continua e dá para restaurar." + (worktree.idleTerminals > 0 ? " Fica aberto: \(terminals)." : "")
-            ) : nil
+            ) : Action(title: "Abrir", effect: .reveal(worktree.path), help: "Mostra a pasta no Finder. " + staying(worktree))
         )
+    }
+
+    /// Por que a Ronda não oferece apagar.
+    private static func staying(_ worktree: Worktree) -> String {
+        switch worktree.state {
+        case .doneInUse: "O trabalho já está na main, mas há processo aberto nela."
+        case .unknown: "A Ronda não conseguiu confirmar se há trabalho só nela, então não a apaga."
+        case .uncommitted, .alive, .dead, .empty: "Há trabalho nela que não está na main, então a Ronda não a apaga."
+        }
     }
 
     private static func ignoredWarning(_ worktree: Worktree) -> String? {

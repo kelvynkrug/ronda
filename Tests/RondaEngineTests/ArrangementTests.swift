@@ -65,7 +65,7 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         func detail(_ grouping: Arrangement.Grouping) -> String? {
             Board(sample(), arrangement: Arrangement(grouping: grouping)).groups.flatMap { $0.rows + $0.quiet }.first { $0.title == "s3" }?.detail
         }
-        #expect(detail(.project) == "parada há 1 h · Grok" && detail(.provider) == "b · parada há 1 h · Grok")
+        #expect(detail(.project) == "parada há 1 h · Grok" && detail(.provider) == "parada há 1 h · Grok · b")
     }
 
     @Test func eachMeasureHasItsOwnScale() throws {
@@ -249,12 +249,19 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         for _ in 0..<100 where monitor.board?.sweep?.phase == .running { try await Task.sleep(for: .milliseconds(50)) }
         // O processo não existe: a ação relê e recusa.
         #expect(monitor.board?.sweep?.steps.first?.state == .failed("a sessão já foi encerrada"))
+        guard case .failed? = monitor.ending(of: sweep.id) else { Issue.record("deveria guardar a falha"); return }
     }
 }
 
 @Suite struct AppCollectorTests {
     private func process(_ pid: Int32, _ path: String, parent: Int32 = 1, memory: UInt64 = 200 << 20) -> ProcessSample {
         ProcessSample(pid: pid, parent: parent, path: path, arguments: [path], cwd: "/", startedAt: now, memoryBytes: memory)
+    }
+
+    /// Processo pode escrever os argumentos no próprio título, e um deles pode ser senha.
+    @Test func largestShowsOnlyTheProgramName() {
+        let result = AppCollector.collect(processes: [process(1, "servico --token abc123"), process(2, "/bin/sleep", memory: 1)], excluded: [], sessions: [], running: [], own: 99, responsible: { $0 })
+        #expect(result.background.largest.map { $0.prefix { $0 != " " } } == ["servico", "sleep"] && !result.background.largest.joined().contains("abc123"))
     }
 
     private func running(_ pid: Int32, _ path: String, regular: Bool = true) -> RunningApp {
@@ -308,13 +315,21 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         #expect(ProcessCollector.parent(of: getpid()) == getppid())
     }
 
-    @Test func menuBarAppHasNoQuitButton() {
+    @Test func menuBarAppAsksBeforeQuittingAndServicesExplainThemselves() {
         let result = AppCollector.collect(
-            processes: [process(1, "/Applications/Vpn.app/Contents/MacOS/Vpn")], excluded: [], sessions: [],
-            running: [running(1, "/Applications/Vpn.app", regular: false)], own: 99, responsible: { $0 }
+            processes: [
+                process(1, "/Applications/Vpn.app/Contents/MacOS/Vpn"), process(2, "/Users/x/Servico.app/Contents/MacOS/Servico"),
+                process(3, "/System/Applications/Siri AI.app/Contents/MacOS/Siri AI"),
+            ],
+            excluded: [], sessions: [],
+            running: [running(1, "/Applications/Vpn.app", regular: false), running(3, "/System/Applications/Siri AI.app", regular: false)], own: 99, responsible: { $0 }
         )
-        #expect(result.apps.count == 1 && !result.apps[0].canQuit)
-        #expect(Board(snapshot([], apps: result.apps)).groups[0].rows[0].action == nil)
+        let actions = Dictionary(uniqueKeysWithValues: Board(snapshot([], apps: result.apps)).groups[0].rows.map { ($0.title, $0.action) })
+        #expect(actions["Vpn"]??.effect == .end)
+        #expect(actions["Vpn"]??.confirmation == "Ele roda em segundo plano, e o que depende dele para de funcionar. Sair mesmo assim?")
+        for name in ["Servico", "Siri AI"] {
+            guard case .explain? = actions[name]??.effect else { Issue.record("\(name) deveria só explicar"); continue }
+        }
     }
 
     @Test func quittingAHostOfSessionsAsksFirst() throws {
@@ -326,7 +341,22 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         var data = sample()
         data.docker = Background(memoryBytes: 1500, cpuPercent: 2, processCount: 3)
         let row = try #require(Board(data, arrangement: Arrangement(grouping: .provider)).groups.first { $0.title == "Docker" }?.rows.first { $0.id == "docker" })
-        #expect(row.bytes == 1000 && row.action == nil)
+        #expect(row.bytes == 1000)
+        // Sem saber quais containers param, só explica.
+        guard case .explain? = row.action?.effect else { Issue.record("não deveria encerrar"); return }
+        #expect(data.target(of: row) == nil)
+    }
+
+    @Test func endingDockerSaysWhatStopsAndIsNeverSilent() throws {
+        var data = sample(), docker = app("Docker", memory: 9)
+        data.docker = Background(memoryBytes: 1500, cpuPercent: 2, processCount: 3)
+        #expect(docker.quittingWarning == "Encerra o Docker inteiro. Encerrar mesmo assim?")
+        (docker.containers, docker.temporaryContainers) = (12, 1)
+        data.dockerApp = docker
+        let row = try #require(Board(data).groups.flatMap { $0.rows + $0.quiet }.first { $0.id == Board.dockerId })
+        #expect(row.action?.title == "Encerrar" && row.action?.effect == .end && row.action?.isRecommended == false)
+        #expect(row.action?.confirmation == "Para 12 containers. 1 container temporário será apagado, e para voltar é preciso abrir o Docker e subir as stacks. Encerrar mesmo assim?")
+        #expect(data.target(of: row) == .app(docker))
     }
 }
 
@@ -345,21 +375,27 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         let process = Process(), app = try opened(process)
         defer { process.terminate() }
         let actions = AppActions(shell: Shell(), askToQuit: { kill($0, SIGTERM) == 0 })
-        try await actions.quit(actions.check(app, accepted: nil))
+        try await actions.quit(await actions.check(app, accepted: nil))
         process.waitUntilExit()
         #expect(!process.isRunning)
-        #expect(throws: ActionError("o app já foi fechado")) { try actions.check(app, accepted: nil) }
+        await #expect(throws: ActionError("o app já foi fechado")) { try await actions.check(app, accepted: nil) }
     }
 
-    @Test func readsTheSessionsAgainBeforeQuitting() throws {
+    @Test func readsTheSessionsAgainBeforeQuitting() async throws {
         let process = Process(), app = try opened(process)
         defer { process.terminate() }
         var actions = AppActions(shell: Shell()), hosted = session(1, memory: 1)
         hosted.host = "Teste"
         actions.sessions = { [hosted] in [hosted, hosted] }
         let question = "Pode encerrar junto 2 sessões de agente abertas nele. Sair mesmo assim?"
-        #expect(throws: ActionError(question, needsConfirmation: true)) { try actions.check(app, accepted: nil) }
-        #expect(try actions.check(app, accepted: question).hostedSessions == 2)
+        await #expect(throws: ActionError(question, needsConfirmation: true)) { try await actions.check(app, accepted: nil) }
+        #expect(try await actions.check(app, accepted: question).hostedSessions == 2)
+    }
+
+    @Test func menuBarAppAlsoTellsAboutTheSessionsInside() {
+        var bar = app("Term", memory: 1, sessions: 4)
+        bar.isAccessory = true
+        #expect(bar.quittingWarning == "Ele roda em segundo plano, e o que depende dele para de funcionar. Pode encerrar junto 4 sessões de agente abertas nele. Sair mesmo assim?")
     }
 
     /// App com documento aberto pergunta e continua lá: a Ronda não força e nada vai para o histórico.
@@ -378,7 +414,7 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         #expect(try await history.entries().isEmpty)
         var fixed = app
         fixed.canQuit = false
-        #expect(throws: ActionError.self) { try actions.check(fixed, accepted: nil) }
+        await #expect(throws: ActionError.self) { try await actions.check(fixed, accepted: nil) }
     }
 }
 
@@ -397,7 +433,8 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
     @Test func readsThisMachine() async {
         let meter = LoadMeter()
         #expect(await meter.read([]).load.cpuPercent == nil)
-        try? await Task.sleep(for: .milliseconds(300))
+        // O contador do sistema às vezes só anda depois de meio segundo.
+        try? await Task.sleep(for: .seconds(1.2))
         let load = await meter.read([]).load
         #expect(load.cpuPercent.map { (0...100).contains($0) } == true && load.cores > 0)
         #expect(load.diskTotalBytes.map { $0 > load.diskFreeBytes ?? .max } == true)

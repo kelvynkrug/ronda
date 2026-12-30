@@ -11,16 +11,52 @@ public struct MachineApp: Codable, Sendable, Equatable {
     public var memoryBytes: UInt64
     public var cpuPercent: Double?
     public var processCount: Int
-    /// Aparece no Dock e aceita ⌘Q. Os outros são serviços ou ícones de barra de menu.
+    /// O macOS o trata como aplicativo aberto e aceita o pedido de sair, esteja ele no Dock ou na barra de menu.
     public var canQuit = false
+    /// Só tem ícone na barra de menu ou roda escondido.
+    public var isAccessory = false
+    /// Maiores processos dele, quando não dá para fechá-lo.
+    public var largest: [String] = []
     /// Sessões de agente abertas dentro dele, que cairiam junto.
     public var hostedSessions = 0
 
+    /// Containers que param junto, quando ele é o Docker.
+    public var containers = 0
+    /// Criados com `--rm`: somem ao parar.
+    public var temporaryContainers = 0
+
+    var isDocker: Bool { (path as NSString).lastPathComponent == "Docker.app" }
+
     var quittingRisk: String? {
-        hostedSessions == 0 ? nil : "Pode encerrar junto " + Format.count(hostedSessions, "sessão de agente aberta", "sessões de agente abertas") + " nele"
+        if isDocker {
+            let lost = temporaryContainers == 0 ? "Nada é apagado" : Format.count(temporaryContainers, "container temporário será apagado", "containers temporários serão apagados")
+            return containers == 0 ? "Encerra o Docker inteiro" : "Para " + Format.count(containers, "container", "containers") + ". \(lost), e para voltar é preciso abrir o Docker e subir as stacks"
+        }
+        let risks = [
+            isAccessory ? "Ele roda em segundo plano, e o que depende dele para de funcionar" : nil,
+            hostedSessions == 0 ? nil : "Pode encerrar junto " + Format.count(hostedSessions, "sessão de agente aberta", "sessões de agente abertas") + " nele",
+        ].compactMap(\.self)
+        return risks.isEmpty ? nil : risks.joined(separator: ". ")
     }
 
-    var quittingWarning: String? { quittingRisk.map { $0 + ". Sair mesmo assim?" } }
+    var quittingWarning: String? { quittingRisk.map { $0 + (isDocker ? ". Encerrar mesmo assim?" : ". Sair mesmo assim?") } }
+
+    /// Por que não tem "Sair".
+    var explanation: String {
+        if path.hasPrefix("/System/") { return "Faz parte do macOS, que o abre e fecha sozinho" }
+        if bundleId == Bundle.main.bundleIdentifier, bundleId != nil { return "É a própria Ronda. Para fechar, use o botão de sair no topo" }
+        return "É um serviço que outro programa mantém aberto" + Self.list(largest) + ". Fechar por aqui derrubaria o que roda nele: encerre pelo programa que o abriu"
+    }
+
+    /// `nil` sem os detalhes de todos, porque não dá para saber quais somem ao parar.
+    func holding(_ containers: [DockerContainer]) -> MachineApp? {
+        guard containers.allSatisfy({ $0.startedAt != nil }) else { return nil }
+        var app = self
+        (app.containers, app.temporaryContainers) = (containers.count, containers.filter(\.isTemporary).count)
+        return app
+    }
+
+    static func list(_ items: [String]) -> String { items.isEmpty ? "" : ". Os maiores: " + items.joined(separator: ", ") }
 }
 
 /// Soma do que roda por trás, sem um aplicativo para mostrar.
@@ -28,6 +64,7 @@ public struct Background: Codable, Sendable, Equatable {
     public var memoryBytes: UInt64 = 0
     public var cpuPercent: Double?
     public var processCount = 0
+    public var largest: [String] = []
 }
 
 /// O que o macOS diz sobre um aplicativo aberto.
@@ -44,6 +81,8 @@ enum AppCollector {
         var apps: [MachineApp] = []
         /// A máquina virtual do Docker e os serviços dela, com os containers dentro.
         var docker: Background?
+        /// O aplicativo do Docker, para encerrar. `nil` no OrbStack, que tem outro jeito de sair.
+        var dockerApp: MachineApp?
         var background = Background()
     }
 
@@ -101,16 +140,39 @@ enum AppCollector {
                 continue
             }
             let title = app?.name ?? name(of: path), host = name(of: path)
+            // Do macOS só entra o que o usuário abriu, como Notas ou Mail. O Siri e afins o sistema reabre sozinho.
+            let canQuit = app.map { $0.pid == root.pid && $0.pid != own && ($0.isRegular || !path.hasPrefix("/System/")) } == true
             result.apps.append(MachineApp(
                 pid: root.pid, name: title, path: path, bundleId: app?.bundleId, startedAt: root.startedAt, memoryBytes: weight.memoryBytes,
-                cpuPercent: weight.cpuPercent, processCount: weight.processCount, canQuit: app?.isRegular == true && app?.pid == root.pid,
-                hostedSessions: sessions.filter { $0.host == host }.count
+                cpuPercent: weight.cpuPercent, processCount: weight.processCount, canQuit: canQuit, isAccessory: app?.isRegular != true,
+                largest: canQuit ? [] : largest(items), hostedSessions: sessions.filter { $0.host == host }.count
             ))
         }
         result.apps.sort { ($0.memoryBytes, $1.name) > ($1.memoryBytes, $0.name) }
-        if !docker.isEmpty { result.docker = weigh(docker) }
+        if !docker.isEmpty {
+            let weight = weigh(docker)
+            result.docker = weight
+            result.dockerApp = running.first { ($0.path as NSString).lastPathComponent == "Docker.app" }.flatMap { app in
+                tree.byPid[app.pid].map {
+                    MachineApp(pid: app.pid, name: "Docker", path: app.path, bundleId: app.bundleId, startedAt: $0.startedAt, memoryBytes: weight.memoryBytes, processCount: weight.processCount, canQuit: true)
+                }
+            }
+        }
         result.background = weigh(rest)
+        result.background.largest = largest(rest)
         return result
+    }
+
+    /// Os três maiores, somando os de mesmo nome. Só o nome do programa: os argumentos podem ter senha.
+    private static func largest(_ items: [ProcessSample]) -> [String] {
+        let named = Dictionary(grouping: items) { ($0.path as NSString).lastPathComponent }
+        let weights = named.map { name, group in (name: name, path: group[0].path, count: group.count, bytes: group.reduce(UInt64(0)) { $0 + $1.memoryBytes }) }
+        return weights.sorted { ($0.bytes, $1.name) > ($1.bytes, $0.name) }.prefix(3).map { item in
+            let copies = item.count > 1 ? " (\(item.count))" : ""
+            // Sem o arquivo no disco, o caminho veio do título que o processo escreveu, e pode trazer argumentos.
+            let isReal = FileManager.default.fileExists(atPath: item.path)
+            return (isReal ? item.name : String(item.name.prefix { $0 != " " })) + copies + " " + Format.size(item.bytes)
+        }
     }
 
     /// Pacote mais externo do caminho: os auxiliares moram dentro do app principal.

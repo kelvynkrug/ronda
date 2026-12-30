@@ -169,18 +169,22 @@ private struct FakeDocker {
             return monitor.activities[row.id]
         }
 
-        monitor.act(on: row)
+        monitor.act(on: row.id)
         #expect(monitor.activities[row.id] == .confirming("1 container temporário será apagado ao parar. Parar mesmo assim?"))
         #expect(docker.up == ["c1", "c2"])
         monitor.dismiss(row.id)
         // Sem pergunta na tela, confirmar não faz nada.
-        monitor.confirm(row)
+        monitor.confirm(row.id)
         #expect(monitor.activities.isEmpty)
 
-        monitor.act(on: row)
-        monitor.confirm(row)
+        monitor.act(on: row.id)
+        monitor.confirm(row.id)
         guard case .done(let text, let entry?) = try await settled() else { Issue.record("não terminou"); return }
         #expect(text == "Stack parada" && docker.up.isEmpty)
+        // Fica sabendo o que fez com o item mesmo depois que o aviso sai da linha.
+        monitor.dismiss(row.id)
+        for _ in 0..<100 where monitor.outcome(of: row.id) == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(monitor.outcome(of: row.id)?.id == entry.id)
         let stuck = docker.folder.appendingPathComponent("travado")
         try Data().write(to: stuck)
         monitor.undo(entry, on: row.id)
@@ -189,6 +193,34 @@ private struct FakeDocker {
         monitor.undo(entry, on: row.id)
         #expect(try await settled() == .done("Stack no ar de novo", undo: nil))
         #expect(docker.up == ["c1"])
+        for _ in 0..<100 where monitor.outcome(of: row.id) != nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(monitor.outcome(of: row.id) == nil)
+    }
+
+    /// A pergunta aceita precisa descrever o que para agora, e não o que havia quando ela apareceu.
+    @Test func endingDockerReadsTheContainersAgain() async throws {
+        let docker = try FakeDocker(["c1", "c2"], temporary: "c2"), process = Process()
+        defer { try? FileManager.default.removeItem(at: docker.folder) }
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        try process.run()
+        defer { process.terminate() }
+        let started = try #require(ProcessCollector.startDate(of: process.processIdentifier))
+        var shown = MachineApp(pid: process.processIdentifier, name: "Docker", path: "/Applications/Docker.app", startedAt: started, memoryBytes: 1, processCount: 1, canQuit: true)
+        shown.containers = 1
+        let actions = AppActions(shell: docker.actions.shell), old = try #require(shown.quittingWarning)
+        let now = "Para 2 containers. 1 container temporário será apagado, e para voltar é preciso abrir o Docker e subir as stacks. Encerrar mesmo assim?"
+        await #expect(throws: ActionError(now, needsConfirmation: true)) { try await actions.check(shown, accepted: old) }
+        #expect(!docker.log.contains("desktop"))
+        try await actions.quit(actions.check(shown, accepted: now))
+        #expect(docker.log.hasSuffix("desktop stop\n"))
+    }
+
+    @Test func dockerWithoutTheDetailsOfEveryContainerIsNotEnded() async throws {
+        let docker = try FakeDocker(["c1", "c2"], silent: "c2")
+        defer { try? FileManager.default.removeItem(at: docker.folder) }
+        let containers = try #require(await DockerCollector.collect(shell: docker.actions.shell)).flatMap(\.containers)
+        #expect(MachineApp(pid: 1, name: "Docker", path: "/Applications/Docker.app", startedAt: Date(), memoryBytes: 1, processCount: 1).holding(containers) == nil)
     }
 
     @Test func partialFailureSaysHowManyAndWhy() async throws {

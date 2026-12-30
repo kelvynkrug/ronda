@@ -165,11 +165,15 @@ import Testing
         #expect(verdict.state == .unknown && verdict.reason == "não foi possível ler o histórico local")
     }
 
-    @Test func lostCommandOutputIsAnError() async throws {
+    /// Saída vazia de um `git status` seria lida como worktree limpa.
+    @Test func commandOutputIsNeverLostInSilence() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ronda-shell-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let shell = Shell(temporaryDirectory: folder)
-        await #expect(throws: (any Error).self) { try await shell.run(path: "/bin/sh", ["-c", "rm \"$0\"/*out", folder.path]) }
+        let swept = try await shell.run(path: "/bin/sh", ["-c", "rm -f \"$0\"/*; echo sujo", folder.path])
+        #expect(swept.trimmed == "sujo")
+        try FileManager.default.removeItem(at: folder)
+        await #expect(throws: (any Error).self) { try await shell.run(path: "/bin/sh", ["-c", "echo sujo"]) }
     }
 }

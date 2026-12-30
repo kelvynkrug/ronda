@@ -2,6 +2,7 @@ import RondaEngine
 import SwiftUI
 
 /// Identidade da Ronda: grafite com verde-menta e âmbar. Toda cor do app sai daqui.
+/// Cor sempre quer dizer estado: menta pode sair, âmbar pede uma olhada, coral falhou. O resto é neutro.
 enum Theme {
     static let largura: CGFloat = 440
 
@@ -18,27 +19,6 @@ enum Theme {
     static let menta = rgb(0x5FD39A)
     static let ambar = rgb(0xF0B34A)
     static let coral = rgb(0xF2716B)
-    static let azul = rgb(0x7FB6FF)
-
-    private static let projetos = [menta, azul, rgb(0xF79AC0), ambar, rgb(0xC9A3FF), rgb(0x6FE0DC), rgb(0xE8956B), rgb(0xB9C2FF)]
-
-    static func provider(_ provider: Provider) -> Color {
-        switch provider {
-        case .claude: rgb(0xE8956B)
-        case .codex: rgb(0xE6E8EA)
-        case .grok: rgb(0xB9C2FF)
-        case .docker: rgb(0x58B7F5)
-        case .git: rgb(0xF5C451)
-        case .machine: rgb(0x98A3AD)
-        }
-    }
-
-    /// Cor do grupo. A dos projetos segue a ordem do caminho, para não trocar quando o peso muda.
-    static func group(_ group: Board.Group, in board: Board) -> Color {
-        if let provider = group.provider { return Self.provider(provider) }
-        let ids = board.groups.filter { $0.provider == nil }.map(\.id).sorted()
-        return projetos[(ids.firstIndex(of: group.id) ?? 0) % projetos.count]
-    }
 
     /// Verde até 55%, âmbar perto de 78% e coral a partir de 92%, sem degrau entre um e outro.
     static func severity(_ percent: Double) -> Color {

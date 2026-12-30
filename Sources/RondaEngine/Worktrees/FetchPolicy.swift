@@ -9,7 +9,17 @@ public actor FetchPolicy {
 
     /// Repositórios cuja última atualização falhou. O estado das worktrees deles pode estar velho.
     var failures: [String] {
-        errors.sorted { $0.key < $1.key }.map { "fetch de \(($0.key as NSString).lastPathComponent) falhou: \($0.value)" }
+        errors.sorted { $0.key < $1.key }.map { "\(($0.key as NSString).lastPathComponent): \(Self.reason($0.value)). O estado das worktrees dele pode estar desatualizado." }
+    }
+
+    /// O que o git disse, em palavras de quem vai resolver.
+    static func reason(_ error: String) -> String {
+        let text = error.lowercased()
+        if text.contains("repository not found") || text.contains("does not appear to be a git repository") { return "o repositório não existe mais no endereço configurado, ou sua conta não tem acesso a ele" }
+        if text.contains("could not resolve host") || text.contains("network is") || text.contains("could not connect") { return "sem conexão com o servidor do git" }
+        if text.contains("permission denied") || text.contains("authentication failed") || text.contains("could not read username") { return "o login do git foi recusado" }
+        if error == "tempo esgotado" { return "o servidor do git demorou demais para responder" }
+        return "não foi possível atualizar (\(PlainText.line(error, limit: 120)))"
     }
 
     public init(shell: Shell, window: TimeInterval = 600) {

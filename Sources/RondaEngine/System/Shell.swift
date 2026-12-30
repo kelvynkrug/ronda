@@ -64,6 +64,15 @@ public struct Shell: Sendable {
         }
     }
 
+    /// Pergunta a um agente. O pedido vai pela entrada padrão, porque os argumentos de um processo qualquer outro lê.
+    /// Leva só o ambiente mínimo: uma chave herdada do terminal mudaria a conta usada. Cancelar a tarefa encerra o processo.
+    func ask(_ tool: Tools.Name, _ arguments: [String], input: String, cwd: String, timeout: TimeInterval) async throws -> CommandResult {
+        try Task.checkCancellation()
+        guard let path = tools.path(tool) else { throw ShellError.toolNotFound(tool.rawValue) }
+        let kept = tools.environment.filter { ["HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "SHELL"].contains($0.key) }
+        return try await launch(path: path, arguments, cwd: cwd, environment: kept, timeout: timeout, input: Data(input.utf8))
+    }
+
     /// Linhas de um comando que não termina sozinho. Ele é encerrado quando quem lê para de ler.
     func lines(_ tool: Tools.Name, _ arguments: [String]) -> AsyncStream<String> {
         AsyncStream { continuation in
@@ -99,15 +108,13 @@ public struct Shell: Sendable {
 
     private func launch(
         path: String, _ arguments: [String], cwd: String?,
-        environment: [String: String], timeout: TimeInterval
+        environment: [String: String], timeout: TimeInterval, input: Data? = nil
     ) async throws -> CommandResult {
         // Saída em arquivo, e não em pipe: um neto que herde o pipe seguraria a leitura depois do timeout.
         let base = temporaryDirectory.appendingPathComponent("ronda-\(UUID().uuidString)")
         let outURL = base.appendingPathExtension("out"), errURL = base.appendingPathExtension("err")
-        defer {
-            try? FileManager.default.removeItem(at: outURL)
-            try? FileManager.default.removeItem(at: errURL)
-        }
+        let unlink = { for url in [outURL, errURL] { try? FileManager.default.removeItem(at: url) } }
+        defer { unlink() }
         for url in [outURL, errURL] {
             FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
@@ -119,31 +126,54 @@ public struct Shell: Sendable {
         var env = tools.environment
         for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"] { env[key] = nil }
         env.merge(environment) { $1 }
-        process.environment = env
-        process.standardInput = FileHandle.nullDevice
+        // Com `input`, o ambiente é só o que foi passado.
+        process.environment = input == nil ? env : environment
+        let feed = input.map { _ in Pipe() }
+        process.standardInput = feed ?? FileHandle.nullDevice
         let out = try FileHandle(forWritingTo: outURL), err = try FileHandle(forWritingTo: errURL)
+        let outReader = try FileHandle(forReadingFrom: outURL), errReader = try FileHandle(forReadingFrom: errURL)
+        // Sem nome no disco desde já: se o app cair no meio, a saída some junto com quem a escrevia.
+        unlink()
         process.standardOutput = out
         process.standardError = err
-        defer { try? out.close(); try? err.close() }
+        defer { for handle in [out, err, outReader, errReader] { try? handle.close() } }
 
         let watchdog = Watchdog(process)
-        let exitCode: Int32 = try await withCheckedThrowingContinuation { continuation in
-            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
-            do {
-                try process.run()
-                watchdog.arm(after: timeout)
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(throwing: ShellError.launchFailed("\(path): \(error.localizedDescription)"))
+        let exitCode: Int32 = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+                do {
+                    try process.run()
+                    watchdog.arm(after: timeout)
+                    if let feed, let input { Self.write(input, to: feed) }
+                } catch {
+                    process.terminationHandler = nil
+                    continuation.resume(throwing: ShellError.launchFailed("\(path): \(error.localizedDescription)"))
+                }
             }
+        } onCancel: {
+            // Os outros comandos seguem até o fim: trocar o ritmo de leitura não pode cortar um `git fetch` no meio.
+            if input != nil { watchdog.stop() }
         }
         // Falha aqui precisa aparecer: saída vazia de um `git status` seria lida como worktree limpa.
         return CommandResult(
             exitCode: exitCode,
-            stdout: try Data(contentsOf: outURL),
-            stderr: try Data(contentsOf: errURL),
+            stdout: try outReader.readToEnd() ?? Data(),
+            stderr: try errReader.readToEnd() ?? Data(),
             timedOut: watchdog.fired
         )
+    }
+
+    /// Fora da tarefa, porque um pedido maior que o buffer espera o outro lado ler.
+    private static func write(_ input: Data, to pipe: Pipe) {
+        try? pipe.fileHandleForReading.close()
+        let handle = pipe.fileHandleForWriting
+        // Processo que sai sem ler geraria um SIGPIPE, que derrubaria o app.
+        _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
+        DispatchQueue.global().async {
+            try? handle.write(contentsOf: input)
+            try? handle.close()
+        }
     }
 }
 
@@ -156,21 +186,30 @@ private final class RunningProcess: @unchecked Sendable {
 private final class Watchdog: @unchecked Sendable {
     private let process: Process
     private let lock = NSLock()
-    private var didFire = false
+    private var didFire = false, isRunning = false, shouldStop = false
 
     init(_ process: Process) { self.process = process }
 
     var fired: Bool { lock.withLock { didFire } }
 
     func arm(after seconds: TimeInterval) {
+        if lock.withLock({ isRunning = true; return shouldStop }) { end() }
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, self.process.isRunning else { return }
             self.lock.withLock { self.didFire = true }
-            self.process.terminate()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [weak self] in
-                guard let self, self.process.isRunning else { return }
-                kill(self.process.processIdentifier, SIGKILL)
-            }
+            self.end()
+        }
+    }
+
+    /// Pode chegar antes de o processo abrir, e aí vale assim que ele abrir.
+    func stop() { if lock.withLock({ shouldStop = true; return isRunning }) { end() } }
+
+    private func end() {
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.process.isRunning else { return }
+            kill(self.process.processIdentifier, SIGKILL)
         }
     }
 }

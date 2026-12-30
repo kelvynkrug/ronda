@@ -97,7 +97,7 @@ public enum SessionCollector {
         public var ownedPids: Set<Int32>
     }
 
-    public static func collect(processes: [ProcessSample], files: [SessionFile], shares: [Int32: Double] = [:], parent: (Int32) -> Int32? = ProcessCollector.parent) -> Result {
+    public static func collect(processes: [ProcessSample], files: [SessionFile], shares: [Int32: Double] = [:], own: Int32? = nil, parent: (Int32) -> Int32? = ProcessCollector.parent) -> Result {
         let tree = ProcessTree(processes)
         var fileByPid: [Int32: SessionFile] = [:]
         for file in files {
@@ -105,7 +105,9 @@ public enum SessionCollector {
         }
 
         // O arquivo de sessão manda: um processo reserva do Claude vira sessão sem trocar de argumentos.
-        let agents = processes.compactMap { p in (agent(of: p) ?? (fileByPid[p.pid] == nil ? nil : .claude)).map { (process: p, agent: $0) } }
+        // O que a própria Ronda abre, como a pergunta à IA, não é sessão do usuário.
+        let ours = Set(own.map { tree.subtree(of: $0).map(\.pid) } ?? [])
+        let agents = processes.filter { !ours.contains($0.pid) }.compactMap { p in (agent(of: p) ?? (fileByPid[p.pid] == nil ? nil : .claude)).map { (process: p, agent: $0) } }
         let agentPids = Set(agents.map(\.process.pid))
         // Um agente dentro de outro só vira sessão separada quando tem arquivo próprio (sessões em segundo plano).
         let roots = agents.filter { item in

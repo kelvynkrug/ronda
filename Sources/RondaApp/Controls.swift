@@ -81,8 +81,8 @@ struct QuietButtonStyle: ButtonStyle {
 }
 
 struct ActionButtonStyle: ButtonStyle {
-    /// `filled` é a ação recomendada, `warning` confirma algo com risco.
-    enum Kind { case filled, outline, warning, plain }
+    /// `filled` é a ação recomendada, `soft` a das linhas comuns, `warning` confirma algo com risco.
+    enum Kind { case filled, soft, outline, warning, plain }
 
     let kind: Kind
     @Environment(\.isEnabled) private var isEnabled
@@ -94,6 +94,8 @@ struct ActionButtonStyle: ButtonStyle {
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, kind == .plain ? 6 : 12)
+            // Os botões das linhas têm a mesma largura, para formarem uma coluna.
+            .frame(minWidth: kind == .soft || kind == .filled ? 68 : nil)
             .frame(height: 26)
             .foregroundStyle(foreground)
             .background(background, in: Capsule(style: .circular))
@@ -108,6 +110,7 @@ struct ActionButtonStyle: ButtonStyle {
         switch kind {
         case .filled, .warning: Theme.fundo
         case .outline: Theme.texto
+        case .soft: Theme.texto.opacity(hovering ? 1 : 0.8)
         case .plain: hovering ? Theme.texto : Theme.mudo
         }
     }
@@ -117,6 +120,7 @@ struct ActionButtonStyle: ButtonStyle {
         case .filled: Theme.menta.opacity(hovering ? 1 : 0.9)
         case .warning: Theme.ambar.opacity(hovering ? 1 : 0.9)
         case .outline: hovering ? Theme.elevado : .clear
+        case .soft: hovering ? Theme.destaque : Theme.elevado
         case .plain: .clear
         }
     }
@@ -125,7 +129,6 @@ struct ActionButtonStyle: ButtonStyle {
 /// Título de grupo. O clique em qualquer ponto dele abre e fecha.
 struct SectionHeader<Accessory: View>: View {
     let title: String
-    var color = Theme.mudo
     var weight = ""
     var isExpanded = true
     /// Ponto âmbar para o que está recolhido e pede uma olhada.
@@ -139,7 +142,6 @@ struct SectionHeader<Accessory: View>: View {
         HStack(spacing: 6) {
             Button(action: toggle) {
                 HStack(spacing: 8) {
-                    Circle().fill(color).frame(width: 9, height: 9)
                     Text(title).font(Theme.rounded(13.5)).foregroundStyle(Theme.texto).lineLimit(1).truncationMode(.middle)
                     if needsAttention { Circle().fill(Theme.ambar).frame(width: 6, height: 6) }
                     Spacer(minLength: 0)

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 /// Mantém o quadro atualizado. Com o popover aberto lê a cada 2 s; fechado, uma vez por minuto e sem git.
@@ -8,6 +8,16 @@ public final class RondaMonitor {
     public private(set) var isScanning = false
     /// Ações em curso ou recém-terminadas, pela linha em que aparecem.
     public private(set) var activities: [String: Activity] = [:]
+    /// Registro da última ação concluída em cada linha. Fica depois que o retorno sai da tela.
+    /// Mostra no Finder. `false` quando a pasta não existe.
+    @ObservationIgnored var reveal: @MainActor (String) -> Bool = {
+        guard FileManager.default.fileExists(atPath: $0) else { return false }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: $0)])
+        return true
+    }
+    private var settled: [String: HistoryEntry.ID] = [:]
+    /// Como terminou cada lote, para quem o pediu fora da lista.
+    private var ended: [String: Batch.Phase] = [:]
     /// Da mais nova para a mais antiga. `nil` quando o arquivo não pôde ser lido.
     public private(set) var history: [HistoryEntry]? = []
 
@@ -24,8 +34,11 @@ public final class RondaMonitor {
         /// `undo` traz a ação que ainda pode ser desfeita.
         case done(String, undo: HistoryEntry?)
         case failed(String)
+        /// Explicação pedida pelo usuário, sem nada feito.
+        case note(String)
 
         public var isBusy: Bool { if case .running = self { true } else { false } }
+        public var isQuestion: Bool { if case .confirming = self { true } else { false } }
     }
 
     @ObservationIgnored private let builder: SnapshotBuilder
@@ -163,16 +176,40 @@ public final class RondaMonitor {
     // MARK: ações
 
     /// Primeiro clique: pergunta quando há risco, senão já executa.
-    public func act(on row: Board.Row) {
-        guard let action = row.action, activities[row.id]?.isBusy != true else { return }
-        guard let target = snapshot?.target(of: row) else { return finish(.failed("o item não existe mais"), on: row.id) }
-        if let question = action.confirmation { return ask(question, target, on: row.id) }
-        perform(target, accepted: nil, on: row.id)
+    /// A pergunta e o alvo saem do mesmo retrato, o de agora: a linha clicada pode ser de antes, como numa resposta da IA.
+    public func act(on id: String) {
+        guard activities[id]?.isBusy != true else { return }
+        guard let snapshot, let row = row(id), let action = row.action else { return finish(.failed("o item não existe mais"), on: id) }
+        switch action.effect {
+        case .explain(let text): return finish(.note(text), on: id, after: 60)
+        case .reveal(let path): return reveal(path) ? () : finish(.failed("a pasta não existe mais"), on: id)
+        case .end: break
+        }
+        guard let target = snapshot.target(of: row) else { return finish(.failed("o item não existe mais"), on: id) }
+        if let question = action.confirmation { return ask(question, target, on: id) }
+        perform(target, accepted: nil, on: id)
     }
 
-    public func confirm(_ row: Board.Row) {
-        guard let question = questions.removeValue(forKey: row.id) else { return dismiss(row.id) }
-        perform(question.target, accepted: question.text, on: row.id)
+    public func confirm(_ id: String) {
+        guard let question = questions.removeValue(forKey: id) else { return dismiss(id) }
+        perform(question.target, accepted: question.text, on: id)
+    }
+
+    /// O item como está agora, onde quer que ele apareça na lista. `nil` quando já não existe.
+    public func row(_ id: String) -> Board.Row? {
+        // O quadro muda junto com o retrato, e é ele que avisa a tela.
+        guard board != nil, let snapshot else { return nil }
+        return Board.catalog(snapshot).first { $0.row.id == id }?.row
+    }
+
+    public func batch(_ id: String) -> Batch? { board?.batch(id) }
+
+    /// Retrato de agora, para a conversa. Com o popover recém-aberto a varredura das worktrees ainda está no meio,
+    /// e a anterior pode ter horas: vale esperar um pouco por ela.
+    func latest() async -> Snapshot? {
+        for _ in 0..<60 where isScanning && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        await sample()
+        return snapshot
     }
 
     private func ask(_ question: String, _ target: ActionTarget, on id: String) {
@@ -193,6 +230,7 @@ public final class RondaMonitor {
     /// Encerrar projeto e liberar sempre perguntam, porque a lista do que entra só aparece depois do clique.
     public func start(_ batch: Batch) {
         guard batches[batch.id] == nil else { return }
+        ended[batch.id] = nil
         var batch = batch
         if batch.canChoose || batch.hasRisk {
             batch.phase = .confirming
@@ -246,6 +284,7 @@ public final class RondaMonitor {
         Task { [batch] in
             let end = await actions.run(batch) { await self.show($0) }
             show(end)
+            ended[end.id] = end.phase
             // Com falha o cartão fica até o usuário ler.
             if case .done = end.phase { dismissLater(end.id, after: 12) }
             await readDocker()
@@ -288,6 +327,7 @@ public final class RondaMonitor {
         Task {
             do {
                 let entry = try await actions.perform(target, accepted: accepted) { await self.show(.running($0), on: id) }
+                settled[id] = entry.id
                 finish(.done(entry.detail, undo: entry.undo == .none ? nil : entry), on: id)
                 await reload(entry.undo)
             } catch let error as ActionError where error.needsConfirmation {
@@ -298,6 +338,12 @@ public final class RondaMonitor {
             }
         }
     }
+
+    /// O que a Ronda já fez com o item, como está no histórico. Desfeito, não vale mais.
+    public func outcome(of id: String) -> HistoryEntry? { settled[id].flatMap { entry in history?.first { $0.id == entry && $0.state != .undone } } }
+
+    /// Resultado do último lote com este id.
+    public func ending(of id: String) -> Batch.Phase? { ended[id] }
 
     private static func failure(_ error: any Error, hint: String = "") -> Activity { .failed(((error as? ActionError)?.message ?? error.localizedDescription) + hint) }
 
@@ -324,6 +370,7 @@ public final class RondaMonitor {
         await readHistory()
         switch changed {
         case .startStack: await readDocker()
+        case .openApp(let path) where path.hasSuffix("/Docker.app"): await readDocker()
         case .resumeSession, .openApp, .some(.none): break
         case .restoreWorktree, nil: await scanWorktrees()
         }

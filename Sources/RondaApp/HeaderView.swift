@@ -5,7 +5,12 @@ import SwiftUI
 struct HeaderView: View {
     let monitor: RondaMonitor
     let board: Board
-    @Binding var showsHistory: Bool
+    let openHistory: () -> Void
+    /// O clique prende a explicação; o mouse só a mostra enquanto está em cima.
+    @State var isPinned = false
+    @State private var isHovering = false
+
+    private var showsWarnings: Bool { isPinned || isHovering }
 
     var body: some View {
         HStack(spacing: 2) {
@@ -14,11 +19,15 @@ struct HeaderView: View {
             Spacer(minLength: 8)
             if let note { Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).lineLimit(1).padding(.trailing, 4) }
             if !board.warnings.isEmpty {
-                Image(systemName: "exclamationmark.triangle").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ambar).frame(width: 28, height: 28)
-                    .help(board.warnings.joined(separator: "\n"))
-                    .accessibilityLabel("Avisos: " + board.warnings.joined(separator: ". "))
+                Button { isPinned.toggle() } label: {
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ambar).frame(width: 28, height: 28)
+                        .background(showsWarnings ? Theme.elevado : .clear, in: Circle()).contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .onHover { isHovering = $0 }
+                .accessibilityLabel("Avisos: " + board.warnings.joined(separator: " "))
             }
-            CircleButton(symbol: "clock.arrow.circlepath", label: "Histórico", hint: "O que a Ronda já fez, com como desfazer (⌘Y)") { showsHistory = true }
+            CircleButton(symbol: "clock.arrow.circlepath", label: "Histórico", hint: "O que a Ronda já fez, com como desfazer (⌘Y)", action: openHistory)
                 .keyboardShortcut("y")
             CircleButton(symbol: "arrow.clockwise", label: "Varrer de novo", hint: "Varrer de novo e pôr a lista em ordem (⌘R)") { monitor.refresh() }
                 .disabled(monitor.isScanning)
@@ -27,6 +36,19 @@ struct HeaderView: View {
                 .keyboardShortcut("q")
         }
         .padding(EdgeInsets(top: 11, leading: 16, bottom: 0, trailing: 10))
+        .overlay(alignment: .top) { if showsWarnings, !board.warnings.isEmpty { warnings.padding(.horizontal, 12).offset(y: 44).allowsHitTesting(false) } }
+    }
+
+    private var warnings: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(board.warnings.count == 1 ? "Uma leitura falhou" : "\(board.warnings.count) leituras falharam").font(Theme.rounded(13)).foregroundStyle(Theme.ambar)
+            ForEach(board.warnings, id: \.self) { Text($0).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.flutuante, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.linha.opacity(0.7)) }
+        .shadow(color: .black.opacity(0.5), radius: 18, y: 10)
     }
 
     /// Só aparece quando há algo a dizer: no dia a dia a leitura é sempre de agora.

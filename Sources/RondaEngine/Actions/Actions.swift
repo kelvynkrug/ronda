@@ -58,9 +58,9 @@ struct Actions: Sendable {
                 try await worktrees.trash(plan) { try await save(.restoreWorktree($0)) }
             }
         case .app(let shown):
-            let current = try apps.check(shown, accepted: accepted)
-            await progress("Pedindo para sair")
-            return try await record(HistoryEntry(title: shown.name, detail: "App fechado · liberou até \(Format.size(shown.memoryBytes))", undo: .openApp(path: shown.path))) { _ in
+            let current = try await apps.check(shown, accepted: accepted)
+            await progress(current.isDocker ? "Parando os containers e o Docker" : "Pedindo para sair")
+            return try await record(HistoryEntry(title: shown.name, detail: (shown.isDocker ? "Docker encerrado" : "App fechado") + " · liberou até \(Format.size(shown.memoryBytes))", undo: .openApp(path: shown.path))) { _ in
                 try await apps.quit(current)
             }
         }
@@ -141,8 +141,9 @@ public struct ActionError: Error, Equatable {
 }
 
 extension Snapshot {
-    /// O item por trás da linha, como está no retrato atual.
+    /// O item por trás da linha.
     func target(of row: Board.Row) -> ActionTarget? {
+        if row.id == Board.dockerId { return dockerApp.map(ActionTarget.app) }
         if let app = apps.first(where: { Board.rowId($0) == row.id }) { return .app(app) }
         for project in projects {
             if let stack = project.stacks.first(where: { Board.rowId($0) == row.id }) { return .stack(stack) }

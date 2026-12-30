@@ -21,13 +21,13 @@ struct OrphansView: View {
 
     @ViewBuilder private var items: some View {
         ForEach(orphans) { row in
-            ItemRow(row: row, value: row.value(.memory), share: share(row)) { _ in CircleButton(symbol: "checkmark.circle", label: "Manter sempre: não listar de novo") { monitor.setKept(row, true) } }
+            ItemRow(row: row, value: row.value(.memory), share: share(row)) { CircleButton(symbol: "checkmark.circle", label: "Manter sempre: não listar de novo") { monitor.setKept(row, true) } }
         }
         if !kept.isEmpty {
             Disclosure(title: Format.count(kept.count, "mantido por você", "mantidos por você"), isExpanded: $showsKept)
             if showsKept {
                 ForEach(kept) { row in
-                    ItemRow(row: row, value: row.value(.memory), share: share(row)) { _ in CircleButton(symbol: "arrow.uturn.backward", label: "Voltar a listar") { monitor.setKept(row, false) } }
+                    ItemRow(row: row, value: row.value(.memory), share: share(row)) { CircleButton(symbol: "arrow.uturn.backward", label: "Voltar a listar") { monitor.setKept(row, false) } }
                 }
             }
         }

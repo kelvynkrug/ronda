@@ -16,16 +16,23 @@ enum Main {
 
 struct RondaApp: App {
     @State private var monitor: RondaMonitor
+    @State private var conversation: Conversation
 
     init() {
         let monitor = RondaMonitor()
         monitor.start()
+        let conversation = Conversation(monitor: monitor)
         _monitor = State(initialValue: monitor)
+        _conversation = State(initialValue: conversation)
+        // Uma pergunta em curso não pode continuar depois que o app sai.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { conversation.stop() }
+        }
     }
 
     var body: some Scene {
         MenuBarExtra {
-            PopoverView(monitor: monitor)
+            PopoverView(monitor: monitor, conversation: conversation)
                 .background(WindowVisibility { monitor.setOpen($0) })
         } label: {
             Image(nsImage: monitor.board?.needsAttention == true ? MenuBarIcon.attention : MenuBarIcon.calm)
@@ -62,6 +69,8 @@ private struct WindowVisibility: NSViewRepresentable {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
             guard let window else { return changed(false) }
+            // A Ronda não vira o app ativo ao abrir, e sem isto o macOS não mostra nenhuma dica dela.
+            window.allowsToolTipsWhenApplicationIsInactive = true
             NotificationCenter.default.addObserver(
                 self, selector: #selector(update), name: NSWindow.didChangeOcclusionStateNotification, object: window
             )

@@ -173,16 +173,17 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         #expect(!running.isRecommended && running.confirmation == "Tem um comando rodando. Hibernar mesmo assim?")
         var holder = session(1)
         holder.backgroundSession = "outra"
-        #expect(board([holder]).groups[0].rows[0].action == nil)
+        guard case .explain? = board([holder]).groups[0].rows[0].action?.effect else { Issue.record("não pode ser encerrada"); return }
     }
 
-    @Test func worktreeOnlyHasActionWhenDisposableAndNamesWhatGitDoesNotKeep() throws {
+    @Test func onlyDisposableWorktreeCanBeDeletedAndItNamesWhatGitDoesNotKeep() throws {
         func worktree(_ state: WorktreeState, _ ignored: [String] = []) -> Worktree {
             Worktree(path: "/w", repository: "/p", branch: "b", state: state, looseFiles: 0, ignoredFiles: ignored, processesInside: 0)
         }
         for state in WorktreeState.allCases {
             let group = board([], [worktree(state)]).groups[0]
-            #expect(((group.rows + group.quiet)[0].action != nil) == state.isDisposable)
+            // Com trabalho dentro, a pasta só é mostrada.
+            #expect((group.rows + group.quiet)[0].action?.effect == (state.isDisposable ? .end : .reveal("/w")))
         }
         let row = board([], [worktree(.dead, [".env", "a", "b", "c", "d"])]).groups[0].rows[0]
         #expect(row.detail == "já na main · 5 ignorados")

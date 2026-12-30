@@ -144,20 +144,21 @@ A pausa de uso real prevista aqui foi dispensada em 30/12/2026. A métrica da sp
 
 ## Fase 4: conversa com a IA
 
-Antes de começar, por causa do que a fase 3b mostrou:
+Feita em `feat/ai-conversation`. O plano foi revisado antes de codar, e mudou nestes pontos:
 
-- catálogo de ações por item, independente do agrupamento da tela;
-- uma entrada só no monitor para agir por id, que faça a pergunta quando houver risco. A IA nunca chama o motor direto, inclusive para worktree com arquivos fora do git;
-- ids opacos por snapshot, porque os de hoje levam pid e caminho.
+- a IA aponta só o item, sem escolher o tipo de ação;
+- o clique resolve linha e alvo no mesmo retrato, por id (`RondaMonitor.act(on:)`). Com a linha guardada na resposta, um `.env` criado depois iria para a Lixeira sem pergunta;
+- o Codex precisou de mais do que o `--sandbox read-only`, como está na spec;
+- a conversa continua ao fechar o popover.
 
 | # | Tarefa | Arquivos | Pronto quando |
 |---|---|---|---|
-| 4.1 | Conferir na documentação os valores de `--output-format` e `--json-schema` do `claude`, e de `--output-schema` do `codex`. Montar a chamada isolada: `--tools ""`, `--strict-mcp-config`, `--no-session-persistence`; no Codex, `--sandbox read-only` | notas na spec, `Advisor.swift` | Teste: a chamada não abre nenhum processo MCP e responde dentro do tempo |
-| 4.1b | Snapshot para a IA: sem linha de comando nem ambiente, com ids opacos | `AdvisorSnapshot.swift` | Teste: nenhum argv aparece no JSON enviado |
-| 4.2 | Contrato de resposta: texto mais lista de ações `{tipo, idDoItem}` validada contra o snapshot | `AdvisorProtocol.swift` | Teste: ação com id inexistente ou tipo desconhecido é descartada |
-| 4.3 | Cliente Claude com timeout de 20 s e cliente Codex como fallback | `Advisor.swift` | Teste com executável falso que demora: o fallback assume |
-| 4.4 | Conversa: histórico de turnos na memória, snapshot novo a cada turno | `Conversation.swift` | Pergunta de seguimento usa o estado atualizado |
-| 4.5 | Interface: campo no rodapé com ⌘K, mensagens, cartões de ação, sugestões de pergunta | `ConversationView.swift`, `ActionCard.swift` | Fluxo do vídeo funciona com resposta real |
+| 4.1 | Chamada isolada ao Claude e ao Codex, com limite, cancelamento e reserva | `Advisor.swift`, `Shell.ask` | Com executáveis falsos: erro, demora e resposta inválida levam ao Codex; cancelar encerra o processo; pedido e chaves não vazam |
+| 4.2 | Retrato para a IA, com campos próprios e ids opacos | `Brief.swift` | Teste: caminho, pid, conta, argumento e nome de arquivo não aparecem no JSON |
+| 4.3 | Conversa: retrato novo por pergunta, resposta conferida, parar e tentar de novo | `Conversation.swift` | Teste: id inexistente, repetido ou sem ação é descartado |
+| 4.4 | Interface: campo com ⌘K, perguntas prontas, cartões com o botão da lista, retorno e desfazer | `ConversationView.swift` | Fluxo do vídeo funciona com resposta real |
+
+Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, botão em toda linha, "Encerrar" para o Docker inteiro, "Sair" em app de barra de menu, aviso do triângulo que se explica e a mesma altura em todas as telas. Falta conferir na janela real da barra de menu: altura, dicas ao passar o mouse e os atalhos ⌘K, ⌘Y e Esc.
 
 ## Fase 5: levar para a main com IA
 

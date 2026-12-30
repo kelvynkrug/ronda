@@ -23,7 +23,7 @@ Hoje descobrir isso exige `ps`, `docker stats` e `git worktree list` em vários 
 | Escopo da v1 | Sessões de agente, Docker e worktrees, mais fechar tarefa, hibernar sessão e listagem de órfãos |
 | Layout | Quatro mostradores no topo (memória, CPU, GPU e disco) e lista que o usuário agrupa e ordena como quiser. Escolhido entre cinco direções em 30/12/2026 |
 | Marca | Nome Ronda, grafite com verde-menta e âmbar, números arredondados, ícone de radar |
-| Apps do Mac | Entram na lista e podem ser fechados com o equivalente ao ⌘Q, nunca à força |
+| Apps do Mac | Entram na lista e podem ser fechados com o equivalente ao ⌘Q, nunca à força. Inclui os que só têm ícone na barra de menu |
 | Worktree com arquivos soltos | Mostra o diff e pede ajuda da IA para levar à main |
 | IA | Conversa contínua: diagnóstico inicial, dúvidas e pedidos em linguagem natural. Pedido vira cartão de ação e cada ação exige clique. Claude primeiro, Codex como fallback |
 | Distribuição | Pessoal, assinatura ad-hoc local, sem Sparkle nem notarização |
@@ -64,6 +64,7 @@ Sources/RondaEngine/   biblioteca sem UI
   Snapshot/              o retrato da máquina, como ele é montado e a regra de "sem uso"
   Sessions/ Docker/      leitura e ações de cada assunto, juntas
   Worktrees/ Apps/
+  Advisor/               conversa com a IA: retrato enviado, chamada isolada e resposta conferida
   Actions/               conduz as ações, junta várias num lote e guarda o histórico
   Board/                 o que cada linha mostra, mostradores e cadência (RondaMonitor)
   System/                processos, carga da máquina, execução de comandos
@@ -93,7 +94,7 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - Disco: espaço livre na conta do Finder, que inclui o que o sistema apaga sozinho. Lido a cada 30 s.
 - Cada processo conta para um dono só. O dono vem de `responsibility_get_pid_responsible_for_pid`, a mesma informação do Monitor de Atividade. Não é API pública: se sumir, vale a relação de pai e filho.
 - O que pertence a sessão ou órfão não entra no peso do app. App fora do Dock só aparece a partir de 100 MB. O que não tem app vai para a linha "Segundo plano", que só soma processos do usuário.
-- A máquina virtual do Docker segura memória além dos containers (medido em 30/12/2026: 15 GB reservados para 6 GB em uso). A diferença ganha linha própria, sem botão.
+- A máquina virtual do Docker segura memória além dos containers (medido em 30/12/2026: 15 GB reservados para 6 GB em uso). A diferença ganha linha própria, com "Encerrar" para o Docker inteiro.
 
 ### Docker
 
@@ -148,7 +149,8 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Parar stack | `docker stop` nos containers do label | Mostra progresso; não remove containers nem volumes; desfazer sobe os mesmos containers |
 | Hibernar sessão | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Ficam de fora o `claude daemon` e outras sessões. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` na mesma pasta e conta. Sessão ocupada, com comando aberto ou sem retomada pede confirmação. A que mantém outra em segundo plano não tem botão |
 | Apagar worktree morta ou vazia | Pasta para a Lixeira e registro retirado do git | Estado recalculado antes e conferido depois de mover; a branch continua existindo; arquivos ignorados pedem confirmação; desfazer restaura da Lixeira |
-| Fechar app | Pedido de saída igual ao ⌘Q, só em app do Dock | Nunca força. App com sessão de agente dentro pede confirmação. Se ele continuar aberto, nada vai para o histórico. Desfazer abre de novo |
+| Fechar app | Pedido de saída igual ao ⌘Q, em app do Dock ou da barra de menu | Nunca força. App com sessão de agente dentro e app de barra de menu pedem confirmação. Serviço que outro programa mantém e app do macOS que o sistema reabre só explicam o motivo. Se ele continuar aberto, nada vai para o histórico. Desfazer abre de novo |
+| Encerrar o Docker | `docker desktop stop`, que espera os containers pararem | Sempre pergunta, com quantos containers param e quantos temporários são apagados. Relê os containers antes de agir e pergunta de novo se mudaram. Só no Docker Desktop. Desfazer abre o Docker de novo; as stacks, o usuário sobe |
 | Liberar o que está parado | Sessões sem uso há mais de 24 h, stacks no ar há mais de 24 h em projeto sem nenhuma sessão ativa nesse tempo e sem CPU relevante, e worktrees já na main ou vazias há mais de 24 h, de todos os projetos | Mostra a lista antes, e o usuário desmarca o que quiser. O que voltou a ser usado sai da lista antes de rodar. O que tem risco fica de fora, com o motivo |
 | Encerrar projeto | As três primeiras para o projeto | Também mostra a lista e deixa desmarcar. Pula worktrees vivas, com trabalho sem commit e de estado desconhecido, e lista o que pulou |
 
@@ -175,19 +177,31 @@ A IA explica, prioriza e transforma pedido em ação. Decidir o que está morto 
 
 Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs do usuário (WhatsApp, Gmail, Slack). Um nome de branch, de arquivo ou de sessão com texto malicioso poderia fazer o próprio conselheiro agir antes de responder. Por isso:
 
-- Claude: `--tools ""`, `--strict-mcp-config` e `--no-session-persistence` (as três existem na versão instalada). Sem ferramentas e sem MCPs, a chamada também não carrega o `exemplo mcp` de 250 MB nem estoura os 20 s. `--bare` não serve, porque exige chave de API.
-- Codex: `--sandbox read-only`.
-- O snapshot enviado não leva linha de comando de processos nem variáveis de ambiente, só nome, peso, idade e estado. Os itens vão com ids opacos gerados pelo app.
-- O texto da resposta é mostrado como texto puro, sem links clicáveis.
+- Claude: `--safe-mode`, `--setting-sources ""`, `--tools ""`, `--strict-mcp-config`, `--disable-slash-commands` e `--no-session-persistence`. Sem ferramentas, MCPs, hooks, plugins, skills nem configurações do usuário. Medido em 30/12/2026: nenhum processo filho, 5 a 7 s com o estado real da máquina. Do usuário, entram no pedido o e-mail da própria conta e a pasta de trabalho da Ronda, que leva o nome de usuário do Mac. Os dois são postos pelo próprio agente. `--bare` não serve, porque exige chave de API.
+- Codex: `--sandbox read-only` não basta. No teste ele leu um arquivo fora da pasta de trabalho, e listou Gmail, Google Drive e outros conectores da conta entre as ferramentas. A Ronda desliga cada um desses recursos com `--disable`, e com isso o mesmo teste não leu nada. Recurso que uma versão nova não reconheça dá erro, e a pergunta falha em vez de sair sem a proteção. Além disso, resposta que tenha usado qualquer ferramenta é descartada.
+- O pedido vai pela entrada padrão, nunca nos argumentos, que outros processos leem.
+- O processo recebe só o ambiente mínimo. Uma chave de API herdada do terminal mudaria a conta e a cobrança. Vale a conta padrão, `~/.claude`.
+- Os dois rodam numa pasta fixa e sem projeto, `~/Library/Application Support/Ronda/ia`, para nenhum `CLAUDE.md` ou `AGENTS.md` de repositório entrar. O `~/.codex/AGENTS.md` do usuário entra no pedido do Codex.
+- O que a Ronda abre não aparece na lista de sessões.
+- O texto da resposta é mostrado como texto puro, sem links clicáveis, sem caracteres de controle ou que invertem a leitura e com tamanho limitado.
 - Nada que venha da IA, do git ou de nome de sessão é interpolado em string de shell. Todo comando é executado com lista de argumentos. A exceção é retomar uma sessão, que digita uma linha no shell do usuário: id, conta e pasta são validados e a pasta vai entre aspas.
+
+### O que sai da máquina
+
+- Vai: nome de projeto, sessão, branch, stack e app, com peso, CPU, estado em texto, se está em uso, se sai sem perda e a ação que o app oferece. Também os mostradores, os MCPs repetidos e os órfãos, só com nome e peso.
+- Não vai: caminho de projeto, linha de comando, variável de ambiente, pid, conta, id de conversa e nome de arquivo. Dos arquivos fora do git vai só a contagem. Os itens levam ids opacos, que só valem naquela conversa.
+- O nome de uma sessão é o título da conversa, e pode dizer sobre o que ela é. A tela avisa, antes da primeira pergunta, o que vai e para onde.
 
 ### Conversa
 
-1. O botão "Perguntar à IA" abre a conversa e envia o snapshot em JSON, montado só para isso, com ids opacos. Não é o do `ronda-cli snapshot --json`, que leva pid, caminhos e conta. A primeira resposta é o diagnóstico: análise curta e ações sugeridas.
-2. O campo de texto fica disponível o tempo todo. O usuário pode tirar dúvida ("perco a conversa se encerrar?") ou pedir ("fecha os MCPs repetidos").
-3. Cada turno leva um snapshot novo, para a IA não responder sobre um estado que já mudou.
-4. Quando a resposta envolve agir, a IA devolve ações que apontam para identificadores de itens do snapshot e para tipos de ação que o app já conhece. O app mostra cada uma como cartão com botão. Nenhum comando vindo da IA é executado.
-5. Chamada via `claude -p`. Sem resposta em 20 s ou com erro, repete com `codex exec`. A conversa vale enquanto o popover estiver aberto e não é guardada na v1.
+1. "Pergunte ou peça algo à Ronda" fica no pé da lista e abre a conversa (⌘K). Vazia, ela oferece três perguntas prontas.
+2. O usuário pode tirar dúvida ("perco a conversa se hibernar?") ou pedir ("libera o que está parado"). Uma pergunta por vez, e dá para parar. Esc para a pergunta em curso e, sem ela, volta para a lista.
+3. Cada pergunta leva um retrato novo e as três últimas trocas, para a IA não responder sobre um estado que já mudou.
+4. A IA não escolhe a ação. Ela aponta até cinco itens do retrato e diz o motivo, e cada item tem uma ação só, a do botão dele na lista. Id que não foi enviado, repetido ou sem ação é descartado. Pode apontar também o lote "Liberar o que está parado" e uma tarefa concluída.
+5. O cartão mostra estado, risco e botão lidos do app na hora, e o motivo da IA à parte. O clique passa pelo mesmo caminho da lista, com a mesma pergunta quando há risco. Nada roda sem clique, e só a última resposta tem botões.
+6. Item encerrado pelo cartão continua dizendo o que houve e como desfazer.
+7. `claude -p` com o Sonnet em esforço baixo, limite de 20 s. Se falhar, `codex exec`, limite de 40 s, com aviso na tela. Depois de uma falha, as perguntas dos 5 minutos seguintes vão direto ao Codex.
+8. A conversa fica na memória até "Nova conversa" ou o app sair, mesmo com o popover fechado. A saída do agente passa por um arquivo temporário só do usuário, que perde o nome no disco antes de o agente abrir: some sozinho, mesmo se o app cair.
 
 ### Levar para a main
 
@@ -198,11 +212,9 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 
 Descartar os arquivos fica num ícone secundário, com a lista de arquivos e confirmação. Antes de descartar, o app salva um patch das alterações e uma cópia dos arquivos novos no histórico. Não há opção de stash, que só esconderia o lixo.
 
-Flags que existem nas versões instaladas em 29/12/2026: no `claude`, `-p`, `--output-format`, `--json-schema`, `--permission-mode` e `--resume`; no `codex exec`, `--json`, `--output-schema`, `--sandbox` e `-C`. Os valores aceitos por cada uma devem ser conferidos na documentação na fase 4.
-
 ## Interface
 
-Conversa e folha da worktree seguem o fluxo de `prototipo/prototipo.html?v=D`, com o visual de agora.
+A folha da worktree segue o fluxo de `prototipo/prototipo.html?v=D`, com o visual de agora.
 
 - Ícone na barra de menu com ponto de estado: âmbar quando há mais de 1 GB liberável, verde quando não há. Pressão de memória alta também acende o âmbar. Swap não entra no gatilho: hoje há 5,8 GB de swap com 62% de memória livre, e o alerta ficaria aceso à toa.
 - Sem notificações na v1. O app só fala quando é aberto.
@@ -211,12 +223,16 @@ Conversa e folha da worktree seguem o fluxo de `prototipo/prototipo.html?v=D`, c
 - "Tarefa concluída" aparece em qualquer agrupamento. "Encerrar projeto" só na vista por projeto.
 - Lista: agrupada por projeto, provider (Claude, Codex, Grok, Docker, worktrees e máquina), tipo, ou sem grupo, e ordenada por memória, CPU, disco ou tempo parado. A escolha fica guardada. Por projeto, a máquina vem por último, porque o que dá para encerrar está nos projetos. Dela aparecem os 5 maiores. Nos outros agrupamentos aparecem os 8 maiores, ou 40 sem grupo, e o resto recolhe.
 - Todo grupo abre e fecha pelo título, e a escolha fica guardada. Recolhido, mostra o peso e um ponto âmbar se algo pede atenção.
-- Cada linha tem ícone do tipo na cor do provider, título, estado com ponto colorido, valor da medida escolhida com barra proporcional e uma ação.
+- Cada linha tem ícone do tipo, título, estado com ponto colorido, uma ação e o valor da medida escolhida com barra proporcional.
+- Cor quer dizer estado, e só isso: menta pode sair, âmbar pede uma olhada, coral falhou. Ícones, barras e títulos são neutros. A menta aparece também na marca e no que é da IA (faísca e campo de pergunta).
+- Toda linha tem botão. Onde não há o que encerrar com segurança, ele explica ("Ver") ou mostra a pasta no Finder ("Abrir"). Esses dois nunca são sugeridos pela IA.
 - "MCPs repetidos" fica recolhido e só informa: cada sessão abre a própria cópia, e encerrar uma tiraria a ferramenta da sessão que a usa.
-- Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em contorno. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido, com o botão visível só ao passar o mouse. Em apps o botão fica sempre visível. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
+- Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em cinza. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
 - Pergunta, andamento e retorno aparecem na própria linha, nunca em alerta. A linha vira confirmação com o que foi liberado e um link para desfazer (subir a stack de novo, retomar a sessão, restaurar a worktree), e some depois de alguns segundos. O histórico, no topo (⌘Y), mantém o desfazer.
 - Folha da worktree: caminho de volta, branch, selo de estado, arquivos separados em alterados e novos, e uma única linha de ações: "Levar para a main com IA" como principal, abrir no terminal e descartar como ícones com tooltip.
 - Conversa: fluxo único de mensagens, com cartões de ação dentro da conversa, sugestões de pergunta em um toque e campo de texto sempre visível. O rodapé do popover é o próprio campo de pergunta, com atalho ⌘K.
+- O popover tem a mesma altura em todas as telas. A janela da barra de menu não encolhe com o conteúdo, e a sobra ficava transparente.
+- Leitura que falhou acende um triângulo no topo. Passar o mouse, ou clicar, diz qual repositório e por quê.
 - Tema fixo escuro, cores só via `Theme`. Tipografia do sistema, com a versão arredondada em títulos e números. Cantos bem arredondados, botões em pílula e ícones em círculo.
 
 ## Custo do próprio app

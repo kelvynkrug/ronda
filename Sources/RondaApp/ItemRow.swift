@@ -3,16 +3,16 @@ import SwiftUI
 
 struct ItemRow<Accessory: View>: View {
     let row: Board.Row
-    var tint = Theme.mudo
     /// Texto da coluna de valor, conforme a ordem escolhida. Sem valor, a medida não se aplica ao item.
     var value: String?
-    var share = 0.0
-    @ViewBuilder var accessory: (_ hovering: Bool) -> Accessory
+    /// Sem comparação não há barra.
+    var share: Double? = 0
+    @ViewBuilder var accessory: Accessory
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 10) {
-            RowIcon(name: row.kind.icon, color: Theme.provider(row.provider))
+            RowIcon(name: row.kind.icon)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
                 HStack(spacing: 6) {
@@ -23,7 +23,7 @@ struct ItemRow<Accessory: View>: View {
             .lineLimit(1)
             Spacer(minLength: 2)
             // O botão fica entre o texto e o valor: os valores alinham na borda, e a linha sem botão mostra mais texto.
-            accessory(hovering).fixedSize()
+            accessory.fixedSize()
             weight
         }
         .padding(.horizontal, 8)
@@ -37,11 +37,13 @@ struct ItemRow<Accessory: View>: View {
     private var weight: some View {
         VStack(alignment: .trailing, spacing: 4) {
             Text(value ?? "").font(Theme.rounded(12.5)).monospacedDigit()
-            ZStack(alignment: .trailing) {
-                Capsule().fill(Theme.elevado)
-                Capsule().fill(tint).frame(width: max(3, 56 * share))
+            if let share {
+                ZStack(alignment: .trailing) {
+                    Capsule().fill(Theme.elevado)
+                    Capsule().fill(Theme.mudo).frame(width: max(3, 56 * share))
+                }
+                .frame(width: 56, height: 4)
             }
-            .frame(width: 56, height: 4)
         }
         .frame(width: 58, alignment: .trailing)
         .opacity(value == nil ? 0 : 1)
@@ -53,7 +55,7 @@ struct ItemRow<Accessory: View>: View {
         switch row.tone {
         case .safe: Theme.menta
         case .attention: Theme.ambar
-        case .live: Theme.azul
+        case .live: Theme.texto
         case .quiet, .unsure: Theme.mudo
         }
     }

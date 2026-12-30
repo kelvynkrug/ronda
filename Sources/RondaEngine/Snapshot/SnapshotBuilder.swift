@@ -68,7 +68,7 @@ public struct SnapshotBuilder: Sendable {
     func sample(_ scan: WorktreeScan, stacks: [DockerStack]?) async -> Snapshot {
         let processes = ProcessCollector.collect()
         let (load, shares) = await meter.read(processes)
-        let sessions = SessionCollector.collect(processes: processes, files: SessionCollector.readFiles(), shares: shares)
+        let sessions = SessionCollector.collect(processes: processes, files: SessionCollector.readFiles(), shares: shares, own: getpid())
         let grouper = ProjectGrouper(repositories: scan.repositories, roots: roots)
         let orphans = OrphanCollector.collect(
             processes: processes, ownedPids: sessions.ownedPids, isInsideProject: { grouper.project(for: $0) != nil }
@@ -77,6 +77,9 @@ public struct SnapshotBuilder: Sendable {
         let apps = AppCollector.collect(
             processes: processes, excluded: sessions.ownedPids.union(alone), sessions: sessions.sessions, running: AppCollector.running(), shares: shares
         )
+        // Só dá para encerrar o Docker sabendo o que para junto.
+        let containers = stacks?.flatMap(\.containers)
+        let docker = apps.dockerApp.flatMap { app in containers.flatMap { app.holding($0) } }
         return Snapshot(
             generatedAt: Date(),
             memory: SystemMemoryReader.read(),
@@ -84,7 +87,7 @@ public struct SnapshotBuilder: Sendable {
             repeatedCommands: sessions.repeated,
             orphans: orphans,
             warnings: scan.warnings + (stacks == nil ? ["Docker ausente ou parado"] : []),
-            load: load, apps: apps.apps, docker: apps.docker, background: apps.background
+            load: load, apps: apps.apps, docker: apps.docker, dockerApp: docker, background: apps.background
         )
     }
 }

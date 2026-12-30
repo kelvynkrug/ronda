@@ -23,6 +23,7 @@ actor LoadMeter {
     private var ticks: (busy: Double, total: Double)?
     private var usage: [Int32: Usage] = [:]
     private var measuredAt: Date?
+    private var cpuPercent: Double?
     private var disk: (total: UInt64, free: UInt64, at: Date)?
 
     /// Devolve a carga e a fatia de cada processo na CPU inteira da máquina, de 0 a 100.
@@ -31,10 +32,12 @@ actor LoadMeter {
         load.cores = ProcessInfo.processInfo.activeProcessorCount
         load.chip = Self.chip
         load.gpuPercent = Self.gpu()
-        if let current = Self.cpuTicks() {
-            if let ticks, current.total > ticks.total { load.cpuPercent = min(100, max(0, (current.busy - ticks.busy) / (current.total - ticks.total) * 100)) }
+        // Em leituras quase juntas o contador do sistema pode não ter andado. Vale a medida anterior.
+        if let current = Self.cpuTicks(), current.total > ticks?.total ?? 0 {
+            if let ticks { cpuPercent = min(100, max(0, (current.busy - ticks.busy) / (current.total - ticks.total) * 100)) }
             ticks = current
         }
+        load.cpuPercent = cpuPercent
         // A conta do espaço livre é lenta para fazer a cada 2 s.
         if disk.map({ now.timeIntervalSince($0.at) > 30 }) ?? true, let fresh = Self.readDisk() { disk = (fresh.total, fresh.free, now) }
         load.diskTotalBytes = disk?.total

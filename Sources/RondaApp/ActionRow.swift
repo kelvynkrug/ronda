@@ -5,31 +5,27 @@ import SwiftUI
 struct ActionRow: View {
     let monitor: RondaMonitor
     let row: Board.Row
-    let tint: Color
     let value: String?
-    let share: Double
+    /// `nil` tira a barra de comparação.
+    let share: Double?
 
     var body: some View {
         if let activity = monitor.activities[row.id] {
             ActivityRow(
                 activity: activity, icon: row.kind.icon, title: row.title, confirmTitle: row.action?.title ?? "Seguir",
-                confirm: { monitor.confirm(row) }, dismiss: { monitor.dismiss(row.id) }, undo: { monitor.undo($0, on: row.id) }
+                confirm: { monitor.confirm(row.id) }, dismiss: { monitor.dismiss(row.id) }, undo: { monitor.undo($0, on: row.id) }
             )
         } else {
-            ItemRow(row: row, tint: tint, value: value, share: share) { button($0) }
+            ItemRow(row: row, value: value, share: share) { button }
         }
     }
 
-    @ViewBuilder private func button(_ hovering: Bool) -> some View {
-        // Em item sem pendência o botão só aparece quando o mouse chega, mas o VoiceOver o encontra sempre.
-        let isVisible = row.needsAttention || row.kind == .stack || row.kind == .app || hovering
+    @ViewBuilder private var button: some View {
         if let action = row.action {
-            Button(action.title) { monitor.act(on: row) }
-                .buttonStyle(ActionButtonStyle(kind: action.isRecommended ? .filled : .outline))
+            Button(action.title) { monitor.act(on: row.id) }
+                .buttonStyle(ActionButtonStyle(kind: action.isRecommended ? .filled : .soft))
                 .help(action.help)
                 .accessibilityLabel("\(action.title) \(row.title)")
-                .frame(width: isVisible ? nil : 1)
-                .opacity(isVisible ? 1 : 0.001)
         }
     }
 }
@@ -48,7 +44,7 @@ struct ActivityRow: View {
             leading
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                Text(text).font(.system(size: 11.5)).foregroundStyle(color).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                Text(text).font(.system(size: 11.5)).foregroundStyle(color).lineLimit(6).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
             trailing
@@ -67,6 +63,7 @@ struct ActivityRow: View {
         case .running: ProgressView().controlSize(.small).frame(width: 30, height: 30)
         case .done: RowIcon(name: "checkmark", color: Theme.menta)
         case .failed: RowIcon(name: "exclamationmark", color: Theme.coral)
+        case .note: RowIcon(name: icon)
         }
     }
 
@@ -80,14 +77,14 @@ struct ActivityRow: View {
             if let entry, let label = entry.undo.label {
                 Button(label) { undo(entry) }.buttonStyle(ActionButtonStyle(kind: .outline))
             }
-        case .failed:
+        case .failed, .note:
             Button("Entendi", action: dismiss).buttonStyle(ActionButtonStyle(kind: .plain))
         }
     }
 
     private var text: String {
         switch activity {
-        case .confirming(let text), .done(let text, _): text
+        case .confirming(let text), .done(let text, _), .note(let text): text
         case .running(let text): text + "…"
         case .failed(let text): text.prefix(1).uppercased() + text.dropFirst()
         }
@@ -96,7 +93,7 @@ struct ActivityRow: View {
     private var color: Color {
         switch activity {
         case .confirming: Theme.ambar
-        case .running: Theme.mudo
+        case .running, .note: Theme.mudo
         case .done: Theme.menta
         case .failed: Theme.coral
         }

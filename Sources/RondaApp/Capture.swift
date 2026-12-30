@@ -3,14 +3,16 @@ import AppKit
 import RondaEngine
 import SwiftUI
 
-/// Desenha o popover com os dados reais num PNG, sem abrir nada na tela nem consultar a rede. Só existe no build de depuração.
+/// Desenha o popover com os dados reais num PNG, sem abrir nada na tela. Só consulta a rede com `--avisos` e `--pergunta`. Só existe no build de depuração.
 @MainActor enum Capture {
     static func run(to path: String, expanded: Bool, states: Bool) {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        // O aviso só nasce de uma leitura que falhou, então esta captura atualiza o git como o app faz.
+        let showsWarnings = CommandLine.arguments.contains("--avisos")
         // Preferências à parte, para a captura não mudar as escolhas do usuário.
         let preferences = FileManager.default.temporaryDirectory.appendingPathComponent("ronda-captura-\(getpid())").path
-        let monitor = RondaMonitor(builder: SnapshotBuilder(isOffline: true), defaults: UserDefaults(suiteName: preferences)!)
+        let monitor = RondaMonitor(builder: SnapshotBuilder(isOffline: !showsWarnings), defaults: UserDefaults(suiteName: preferences)!)
         monitor.arrange(by: option("--agrupar").flatMap(Arrangement.Grouping.init), order: option("--ordenar").flatMap(Arrangement.Order.init))
         monitor.setOpen(true)
         Task {
@@ -18,7 +20,15 @@ import SwiftUI
             if !states { try? await Task.sleep(for: .seconds(option("--espera").flatMap(Double.init) ?? 4)) }
             // Só abre a conferência: nada é executado.
             if CommandLine.arguments.contains("--liberar"), let sweep = monitor.board?.sweep { monitor.start(sweep) }
-            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, maxBodyHeight: expanded ? 4000 : 560, startsExpanded: expanded, shownGauge: option("--dica").flatMap(Meter.Kind.init)))
+            // Pergunta de verdade à IA, com os dados desta máquina.
+            let conversation = Conversation(monitor: monitor)
+            if let question = option("--pergunta") {
+                conversation.ask(question)
+                while conversation.isThinking, !CommandLine.arguments.contains("--pensando") { try? await Task.sleep(for: .milliseconds(100)) }
+            }
+            // Aciona a linha pelo título, só quando a ação dela é uma explicação.
+            if let title = option("--ver"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title }), case .explain? = row.action?.effect { monitor.act(on: row.id) }
+            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: expanded ? 2600 : 760, showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init)))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host

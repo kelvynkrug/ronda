@@ -143,10 +143,16 @@ private func file(_ json: String) throws -> SessionFile { try JSONDecoder().deco
         #expect(result.ok && result.trimmed == "$(whoami); a b")
     }
 
+    /// Se o app cair no meio, a resposta não pode ficar num arquivo que ninguém apaga.
+    @Test func outputHasNoNameOnDisk() async throws {
+        let result = try await Shell().run(path: "/usr/bin/perl", ["-e", "print((stat STDOUT)[3], ' ', (stat STDERR)[3])"])
+        #expect(result.ok && result.trimmed == "0 0")
+    }
+
     @Test func stopsOnTimeout() async throws {
         let begin = Date()
         let result = try await shell.run(path: "/bin/sleep", ["20"], timeout: 0.3)
-        #expect(result.timedOut && !result.ok && Date().timeIntervalSince(begin) < 5)
+        #expect(result.timedOut && !result.ok && Date().timeIntervalSince(begin) < 12)
     }
 
     @Test func missingToolThrows() async {

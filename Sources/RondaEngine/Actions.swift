@@ -1,44 +1,50 @@
 import Foundation
 
 /// O item como estava na tela quando o usuário clicou.
-enum ActionTarget: Sendable {
+enum ActionTarget: Sendable, Equatable {
     case stack(DockerStack)
     case session(AgentSession)
     case worktree(Worktree)
+    case app(MachineApp)
 }
 
 /// Conduz cada ação: confere o estado, grava no histórico com os dados para desfazer, executa e registra o fim.
 struct Actions: Sendable {
     let history: History
     let stacks: StackActions
-    let sessions: SessionActions
+    var sessions: SessionActions
     let worktrees: WorktreeActions
+    var apps: AppActions
 
-    init(shell: Shell = Shell(), history: History, worktrees: WorktreeActions? = nil) {
+    init(shell: Shell = Shell(), history: History, worktrees: WorktreeActions? = nil, pullRequests: PullRequests? = nil) {
         self.history = history
         stacks = StackActions(shell: shell)
+        apps = AppActions(shell: shell)
         sessions = SessionActions(shell: shell, scripts: history.directory.appendingPathComponent("retomar"))
-        self.worktrees = worktrees ?? WorktreeActions(shell: shell, registries: history.directory.appendingPathComponent("worktrees"))
+        self.worktrees = worktrees ?? WorktreeActions(shell: shell, registries: history.directory.appendingPathComponent("worktrees"), pullRequests: pullRequests)
     }
 
     typealias Progress = @Sendable (String) async -> Void
 
     /// `accepted` é a pergunta que o usuário confirmou, ou `nil` se nada foi perguntado.
-    func perform(_ target: ActionTarget, accepted: String?, progress: @escaping Progress) async throws -> HistoryEntry {
+    /// `onlyIfStale` recusa a sessão ou a stack que voltou a ser usada depois de listada como parada.
+    func perform(_ target: ActionTarget, accepted: String?, onlyIfStale: Bool = false, progress: @escaping Progress) async throws -> HistoryEntry {
         switch target {
         case .stack(let shown):
             let running = try await stacks.check(shown, accepted: accepted), containers = running.map(\.id)
+            guard !onlyIfStale || Staleness.isStale(running.compactMap(\.startedAt).min(), at: Date()) else { throw ActionError("subiu de novo agora há pouco") }
             let lasting = running.filter { !$0.isTemporary }.map(\.id)
-            let detail = "Stack parada" + (shown.hasUsage ? " · liberou \(Format.size(shown.memoryBytes))" : "")
+            let detail = "Stack parada" + (shown.hasUsage ? " · liberou até \(Format.size(shown.memoryBytes))" : "")
             return try await record(HistoryEntry(title: shown.name, detail: detail, undo: lasting.isEmpty ? .none : .startStack(containers: lasting))) { _ in
                 try await stacks.stop(containers) { await progress("Parando, \($0) de \(containers.count)") }
             }
         case .session(let shown):
             let current = try sessions.check(shown, accepted: accepted)
+            guard !onlyIfStale || current.isStale(at: Date()) else { throw ActionError("foi usada agora há pouco") }
             let ticket = current.isResumable ? current.sessionId.flatMap { id in
                 current.projectDirectory.flatMap { cwd in current.configDir.map { SessionTicket(sessionId: id, cwd: cwd, configDir: $0, host: current.host) } }
             } : nil
-            let detail = (ticket == nil ? "Sessão encerrada" : "Sessão hibernada") + " · liberou \(Format.size(current.memoryBytes))"
+            let detail = (ticket == nil ? "Sessão encerrada" : "Sessão hibernada") + " · liberou até \(Format.size(current.memoryBytes))"
             await progress(ticket == nil ? "Encerrando" : "Hibernando")
             return try await record(HistoryEntry(title: current.name ?? "Sessão", detail: detail, undo: ticket.map(Undo.resumeSession) ?? .none)) { _ in
                 try await sessions.close(current)
@@ -50,6 +56,12 @@ struct Actions: Sendable {
             return try await record(HistoryEntry(title: title, detail: "Na Lixeira · branch mantida", undo: .restoreWorktree(plan))) { save in
                 await progress("Movendo para a Lixeira")
                 try await worktrees.trash(plan) { try await save(.restoreWorktree($0)) }
+            }
+        case .app(let shown):
+            let current = try apps.check(shown, accepted: accepted)
+            await progress("Pedindo para sair")
+            return try await record(HistoryEntry(title: shown.name, detail: "App fechado · liberou até \(Format.size(shown.memoryBytes))", undo: .openApp(path: shown.path))) { _ in
+                try await apps.quit(current)
             }
         }
     }
@@ -76,6 +88,7 @@ struct Actions: Sendable {
         case .startStack(let containers): try await stacks.start(containers); return "Stack no ar de novo"
         case .resumeSession(let ticket): try await sessions.resume(ticket); return "Conversa aberta de novo"
         case .restoreWorktree(let trashed): try await worktrees.restore(trashed); return "Worktree restaurada"
+        case .openApp(let path): try await apps.open(path); return "App aberto de novo"
         case .none: throw ActionError("esta ação não tem volta")
         }
     }

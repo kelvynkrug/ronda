@@ -3,7 +3,7 @@ import Foundation
 /// O que o popover mostra, já decidido e em texto. A interface só desenha.
 public struct Board: Sendable, Equatable {
     public struct Row: Identifiable, Sendable, Equatable {
-        public enum Kind: Sendable { case session, stack, worktree, repeated, orphan }
+        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background }
         /// `safe`: pode sair sem perda. `attention`: pede uma olhada. `live`: em uso agora. `quiet`: sem pendência.
         /// `unsure`: o app não conseguiu julgar.
         public enum Tone: Sendable { case safe, attention, live, quiet, unsure }
@@ -14,11 +14,34 @@ public struct Board: Sendable, Equatable {
         public var detail: String
         public var tone: Tone
         public var bytes: UInt64?
+        /// Fatia da CPU inteira, de 0 a 100. `nil` quando o item não usa CPU ou ainda não foi medido.
+        public var cpu: Double?
+        /// Desde quando está sem uso, ou no ar no caso do Docker.
+        public var since: Date?
+        public var provider = Provider.machine
         /// Caminho ou contexto completo, para a dica ao passar o mouse.
         public var help: String?
         public var action: Action?
 
         public var isDisk: Bool { kind == .worktree }
+
+        /// Valor da coluna conforme a ordem escolhida. `nil` quando a medida não se aplica ao item.
+        public func value(_ order: Arrangement.Order) -> String? {
+            switch order {
+            case .memory, .idle: bytes.map(Format.size) ?? "…"
+            case .cpu: isDisk ? nil : cpu.map(Format.percent) ?? "…"
+            case .disk: isDisk ? bytes.map(Format.size) ?? "…" : nil
+            }
+        }
+
+        /// Para ordenar e para a barra. Memória e disco não se comparam entre si.
+        fileprivate func amount(_ order: Arrangement.Order) -> Double {
+            switch order {
+            case .memory, .idle: isDisk ? 0 : Double(bytes ?? 0)
+            case .cpu: cpu ?? 0
+            case .disk: isDisk ? Double(bytes ?? 0) : 0
+            }
+        }
         public var needsAttention: Bool { tone == .safe || tone == .attention }
     }
 
@@ -36,11 +59,36 @@ public struct Board: Sendable, Equatable {
         public var title: String
         public var memoryBytes: UInt64
         public var diskBytes: UInt64
+        public var cpu: Double = 0
         public var rows: [Row]
-        /// Itens sem pendência ou sem veredito, recolhidos numa linha só.
+        /// Itens que não precisam de atenção agora, recolhidos numa linha só.
         public var quiet: [Row]
+        /// Provider do grupo, para a cor. `nil` quando o grupo é um projeto ou um tipo.
+        public var provider: Provider?
+        /// Tarefas concluídas com algo ainda aberto. Mostram os próprios itens, que saem das linhas.
+        public var tasks: [Batch] = []
+        /// Encerrar o projeto: oferecido, em confirmação ou em andamento.
+        public var closing: Batch?
+
+        /// Tem algo a mostrar mesmo sem o usuário abrir.
+        public var hasPending: Bool { !rows.isEmpty || !tasks.isEmpty || closing?.isActive == true }
+        /// Tudo o que há no projeto, para quando ele está recolhido.
+        public var summary: String {
+            (tasks.map { "\($0.title): tarefa concluída" } + rows.map { "\($0.title): \($0.detail)" } + (quiet.isEmpty ? [] : [quietSummary])).joined(separator: "\n")
+        }
+        /// Só o projeto separa o que tem pendência do que não tem. Os outros grupos mostram os maiores.
+        var isProject = false
+
+        public var needsAttention: Bool { !tasks.isEmpty || (rows + quiet).contains(where: \.needsAttention) }
+
+        public func weight(_ order: Arrangement.Order) -> String {
+            if order == .cpu { return Format.percent(cpu) }
+            let memory = memoryBytes > 0 && order != .disk ? Format.size(memoryBytes) : nil, disk = diskBytes > 0 ? Format.size(diskBytes) + " em disco" : nil
+            return [memory, disk].compactMap(\.self).joined(separator: " · ")
+        }
 
         public var quietSummary: String {
+            guard isProject else { return "mais " + Format.count(quiet.count, "item", "itens") }
             let unsure = quiet.filter { $0.tone == .unsure }.count
             let sessions = quiet.filter { $0.kind == .session }.count, worktrees = quiet.filter { $0.kind == .worktree }.count - unsure
             let parts = [
@@ -49,7 +97,7 @@ public struct Board: Sendable, Equatable {
             ].compactMap(\.self)
             return [
                 parts.isEmpty ? nil : parts.joined(separator: " e ") + " sem pendência",
-                unsure > 0 ? Format.count(unsure, "worktree", "worktrees") + " sem veredito" : nil,
+                unsure > 0 ? (parts.isEmpty ? Format.count(unsure, "worktree", "worktrees") : "\(unsure)") + " sem veredito" : nil,
             ].compactMap(\.self).joined(separator: ", ")
         }
     }
@@ -63,8 +111,13 @@ public struct Board: Sendable, Equatable {
         case read(Date)
     }
 
+    public var arrangement: Arrangement
+    public var gauges: [Meter]
+    /// O que dá para liberar agora: oferecido, em conferência ou em andamento.
+    public var sweep: Batch?
+    /// Lotes sem grupo de projeto onde aparecer: fora da vista por projeto, ou quando o projeto já sumiu da lista.
+    public var cards: [Batch] = []
     public var memory: SystemMemory
-    public var reclaimableBytes: UInt64
     public var needsAttention: Bool
     public var groups: [Group]
     public var repeated: [Row]
@@ -74,39 +127,66 @@ public struct Board: Sendable, Equatable {
     public var remote: Remote
     public var warnings: [String]
 
+    /// Quantas linhas um grupo que não é projeto mostra antes de recolher o resto.
+    private static let visibleRows = 8, visibleApps = 5
+    static let machine = "maquina"
+
     /// Com `previous`, quem já estava na tela fica no lugar: reordenar a cada amostra faria as linhas pularem.
     /// Linhas em `holding` ficam como estavam mesmo que o item já tenha sumido, para mostrar o retorno da ação no lugar.
-    public init(_ snapshot: Snapshot, keeping: Set<String> = [], holding: Set<String> = [], previous: Board? = nil) {
-        let now = snapshot.generatedAt
+    /// `batches` são os lotes em confirmação, em andamento ou recém-terminados.
+    public init(
+        _ snapshot: Snapshot, arrangement: Arrangement = Arrangement(), keeping: Set<String> = [], holding: Set<String> = [],
+        batches: [String: Batch] = [:], previous: Board? = nil
+    ) {
+        let now = snapshot.generatedAt, previous = previous?.arrangement == arrangement ? previous : nil
+        self.arrangement = arrangement
+        gauges = snapshot.gauges
         memory = snapshot.memory
-        reclaimableBytes = snapshot.reclaimableBytes
         needsAttention = snapshot.needsAttention
         warnings = snapshot.warnings.filter { !$0.hasPrefix("Docker") }
         let worktrees = snapshot.projects.flatMap(\.worktrees)
         remote = worktrees.compactMap(\.lastFetch).min().map(Remote.read) ?? (worktrees.isEmpty ? .none : .unconfirmed)
 
-        let old = Dictionary((previous?.groups ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        var fresh = snapshot.projects.map { project in
-            let rows = project.stacks.map { Self.row($0, now) } + project.sessions.map { Self.row($0, now) }
-                + project.worktrees.map(Self.row)
-            let id = project.path ?? ProjectGrouper.noProject, before = old[id]
-            // Stack fica sempre à vista: costuma ser o item mais pesado do projeto.
-            let shown = rows.filter { $0.needsAttention || $0.kind == .stack }
-            return Group(
-                id: id, title: project.name, memoryBytes: project.memoryBytes, diskBytes: project.diskBytes,
-                rows: Self.stable(shown, before?.rows), quiet: Self.stable(rows.filter { !shown.contains($0) }, before?.quiet)
-            )
+        sweep = batches[Batch.sweepId] ?? snapshot.sweep
+        let swept = Set(sweep?.isActive == true ? sweep?.covered ?? [] : [])
+        let own = Self.machineRows(snapshot)
+        var fresh: [Group], offered: [Batch] = []
+        if arrangement.grouping == .project {
+            fresh = Self.projectGroups(snapshot, arrangement.order, hidden: swept, holding: holding, batches: batches, previous: previous)
+            if !own.isEmpty { fresh.append(Self.group(Self.machine, Provider.machine.title, own, arrangement.order, visible: Self.visibleApps, provider: .machine, previous)) }
+        } else {
+            let closed = swept.union(batches.values.filter { $0.kind != .sweep }.flatMap(\.covered))
+            offered = snapshot.projects.flatMap { Self.tasks($0, now, batches: batches, taken: closed.union(holding)) }
+            let hidden = closed.union(offered.flatMap(\.covered))
+            let rows = snapshot.projects.flatMap { Self.rows($0, now, named: true) }.filter { !hidden.contains($0.id) } + own
+            fresh = Self.looseGroups(rows, arrangement, previous)
         }
-        for before in previous?.groups ?? [] where (before.rows + before.quiet).contains(where: { holding.contains($0.id) }) {
+        for before in previous?.groups ?? [] {
+            let held = batches.values.filter { $0.group == before.id }
+            guard !held.isEmpty || (before.rows + before.quiet).contains(where: { holding.contains($0.id) }) else { continue }
             let index = fresh.firstIndex { $0.id == before.id } ?? fresh.count
-            if index == fresh.count { fresh.append(Group(id: before.id, title: before.title, memoryBytes: 0, diskBytes: 0, rows: [], quiet: [])) }
+            if index == fresh.count {
+                var empty = before
+                (empty.memoryBytes, empty.diskBytes, empty.cpu, empty.rows, empty.quiet) = (0, 0, 0, [], [])
+                empty.tasks = held.filter { $0.kind == .task }.sorted { $0.id < $1.id }
+                empty.closing = held.first { $0.kind == .project }
+                fresh.append(empty)
+            }
             func hold(_ rows: [Row], _ old: [Row]) -> [Row] {
                 Self.stable(rows.filter { !holding.contains($0.id) } + old.filter { holding.contains($0.id) }, old)
             }
             fresh[index].rows = hold(fresh[index].rows, before.rows)
             fresh[index].quiet = hold(fresh[index].quiet, before.quiet)
         }
-        groups = Self.stable(fresh, previous?.groups)
+        // Na vista por projeto o lote aparece no grupo dele, a menos que o projeto já tenha sumido.
+        let shown = Set(arrangement.grouping == .project ? fresh.map(\.id) : [])
+        cards = batches.values.filter { $0.kind != .sweep && !shown.contains($0.group) }.sorted { $0.id < $1.id } + offered
+        groups = Self.stable(Self.sorted(fresh, arrangement.order), previous?.groups)
+        // As somas do sistema não são itens: fora da régua, para não achatar as barras do resto.
+        let all = groups.flatMap { $0.rows + $0.quiet }.filter { $0.kind != .background }
+        peakMemory = all.map { $0.amount(.memory) }.max() ?? 0
+        peakDisk = all.map { $0.amount(.disk) }.max() ?? 0
+        peakCPU = all.map { $0.amount(.cpu) }.max() ?? 0
 
         repeated = Self.stable(snapshot.repeatedCommands.enumerated().map { index, command in
             // Comandos diferentes podem ter o mesmo nome curto.
@@ -114,7 +194,7 @@ public struct Board: Sendable, Equatable {
             return Row(
                 id: "\(command.name)#\(twin)", kind: .repeated, title: command.name,
                 detail: "\(command.copies) cópias em \(command.sessionPids.count) sessões", tone: .quiet, bytes: command.memoryBytes,
-                help: "Este peso já está somado nas sessões que abriram as cópias."
+                help: "Cada sessão abre a própria cópia. O peso já está somado nas sessões, e hibernar uma delas encerra a cópia dela."
             )
         }, previous?.repeated)
 
@@ -128,6 +208,119 @@ public struct Board: Sendable, Equatable {
         orphans = Self.stable(orphanRows.filter { !$0.0 }.map(\.1), previous?.orphans)
         kept = orphanRows.filter(\.0).map(\.1)
     }
+
+    private let peakMemory: Double, peakDisk: Double, peakCPU: Double
+
+    /// Comprimento da barra, de 0 a 1, contra o maior item da mesma medida.
+    /// Raiz quadrada: com escala linear, uma stack de 4 GB apagaria todas as outras barras.
+    public func share(of row: Row) -> Double {
+        let order = arrangement.order == .cpu ? Arrangement.Order.cpu : row.isDisk ? .disk : .memory
+        let peak = switch order { case .cpu: peakCPU; case .disk: peakDisk; default: peakMemory }
+        return row.value(arrangement.order) == nil || peak <= 0 ? 0 : min(1, row.amount(order) / peak).squareRoot()
+    }
+
+    // MARK: grupos
+
+    private static func rows(_ project: Project, _ now: Date, named: Bool = false) -> [Row] {
+        let cores = Double(max(ProcessInfo.processInfo.activeProcessorCount, 1))
+        let rows = project.stacks.map { row($0, now, cores, isStale: project.isStale($0, at: now)) } + project.sessions.map { row($0, now) } + project.worktrees.map { row($0, now) }
+        guard named, project.path != nil else { return rows }
+        // Fora do agrupamento por projeto, a linha precisa dizer de quem é.
+        return rows.map { row in
+            var row = row
+            if row.title != project.name { row.detail = "\(project.name) · \(row.detail)" }
+            return row
+        }
+    }
+
+    private static func projectGroups(
+        _ snapshot: Snapshot, _ order: Arrangement.Order, hidden: Set<String>, holding: Set<String>, batches: [String: Batch], previous: Board?
+    ) -> [Group] {
+        let now = snapshot.generatedAt, old = Dictionary((previous?.groups ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return snapshot.projects.map { project in
+            let id = project.path ?? ProjectGrouper.noProject, before = old[id]
+            let closing = batches[Batch.projectId(id)] ?? project.closing(at: now)
+            let running = batches.values.filter { $0.kind == .task && $0.group == id }.sorted { $0.id < $1.id }
+            let closed = hidden.union(closing?.isActive == true ? closing?.covered ?? [] : [])
+            let tasks = running + Self.tasks(project, now, batches: batches, taken: closed.union(holding)), covered = closed.union(tasks.flatMap(\.covered)), all = rows(project, now)
+            let rows = sorted(all.filter { !covered.contains($0.id) }, order)
+            // Stack fica sempre à vista: costuma ser o item mais pesado do projeto.
+            let shown = rows.filter { $0.needsAttention || $0.kind == .stack }
+            return Group(
+                id: id, title: project.name, memoryBytes: project.memoryBytes, diskBytes: project.diskBytes, cpu: all.reduce(0) { $0 + ($1.cpu ?? 0) },
+                rows: stable(shown, before?.rows), quiet: stable(rows.filter { !shown.contains($0) }, before?.quiet),
+                tasks: stable(tasks, before?.tasks), closing: closing, isProject: true
+            )
+        }
+    }
+
+    /// Tarefas concluídas a oferecer. Item em `taken` fica onde está: tem ação em curso, e o retorno aparece onde foi pedido.
+    private static func tasks(_ project: Project, _ now: Date, batches: [String: Batch], taken: Set<String>) -> [Batch] {
+        project.worktrees.compactMap { project.task($0, now: now) }.filter { batches[$0.id] == nil && taken.isDisjoint(with: $0.steps.map(\.id)) }
+    }
+
+    private static func looseGroups(_ rows: [Row], _ arrangement: Arrangement, _ previous: Board?) -> [Group] {
+        switch arrangement.grouping {
+        case .project: []
+        case .none: rows.isEmpty ? [] : [group("tudo", "", rows, arrangement.order, visible: 40, provider: nil, previous)]
+        case .provider: Provider.allCases.compactMap { provider in
+            let own = rows.filter { $0.provider == provider }
+            return own.isEmpty ? nil : group("provider|\(provider.rawValue)", provider.title, own, arrangement.order, visible: visibleRows, provider: provider, previous)
+        }
+        case .kind:
+            [("Sessões de agente", [Row.Kind.session]), ("Docker", [.stack]), ("Worktrees", [.worktree]), ("Apps do Mac", [.app, .background])].compactMap { title, kinds in
+                let own = rows.filter { kinds.contains($0.kind) }
+                return own.isEmpty ? nil : group("tipo|\(title)", title, own, arrangement.order, visible: visibleRows, provider: own[0].provider, previous)
+            }
+        }
+    }
+
+    /// Grupo que mostra os maiores e recolhe o resto. Quem já está à vista não some só porque outro cresceu.
+    private static func group(_ id: String, _ title: String, _ rows: [Row], _ order: Arrangement.Order, visible: Int, provider: Provider?, _ previous: Board?) -> Group {
+        let before = previous?.groups.first { $0.id == id }, ordered = stable(sorted(rows, order), before.map { $0.rows + $0.quiet })
+        // Recolher um item só gastaria a mesma linha.
+        let visible = ordered.count == visible + 1 ? visible + 1 : visible
+        return Group(
+            id: id, title: title, memoryBytes: rows.filter { !$0.isDisk }.reduce(0) { $0 + ($1.bytes ?? 0) }, diskBytes: rows.filter(\.isDisk).reduce(0) { $0 + ($1.bytes ?? 0) },
+            cpu: rows.reduce(0) { $0 + ($1.cpu ?? 0) }, rows: Array(ordered.prefix(visible)), quiet: Array(ordered.dropFirst(visible)), provider: provider
+        )
+    }
+
+    private static func sorted(_ rows: [Row], _ order: Arrangement.Order) -> [Row] {
+        // Em empate vale a ordem de chegada, que já vem por peso dentro de cada tipo.
+        rows.enumerated().sorted { a, b in
+            if order == .idle {
+                let (x, y) = (a.element.since ?? .distantFuture, b.element.since ?? .distantFuture)
+                return x == y ? a.offset < b.offset : x < y
+            }
+            let (x, y) = (a.element.amount(order), b.element.amount(order))
+            if x != y { return x > y }
+            let (m, n) = (a.element.amount(.disk), b.element.amount(.disk))
+            return m == n ? a.offset < b.offset : m > n
+        }.map(\.element)
+    }
+
+    private static func sorted(_ groups: [Group], _ order: Arrangement.Order) -> [Group] {
+        func amount(_ group: Group) -> (Double, Double) {
+            let memory = Double(group.memoryBytes), disk = Double(group.diskBytes)
+            return switch order {
+            case .memory: (memory, disk)
+            case .cpu: (group.cpu, memory)
+            case .disk: (disk, memory)
+            case .idle: (-((group.rows + group.quiet).compactMap(\.since).min() ?? .distantFuture).timeIntervalSince1970, memory)
+            }
+        }
+        // Os projetos vêm primeiro, porque é neles que está o que dá para encerrar.
+        func last(_ group: Group) -> Int { group.id == ProjectGrouper.noProject ? 1 : group.id == machine ? 2 : 0 }
+        return groups.enumerated().sorted { a, b in
+            let (x, y) = (last(a.element), last(b.element))
+            if x != y { return x < y }
+            let (m, n) = (amount(a.element), amount(b.element))
+            return m == n ? a.offset < b.offset : m > n
+        }.map(\.element)
+    }
+
+    // MARK: linhas
 
     /// O pid muda a cada vez que o processo sobe, então a escolha vale pelo nome, pela pasta e pelo comando.
     static func keepKey(_ orphan: Orphan) -> String { "\(orphan.name)|\(orphan.cwd ?? "")|\(orphan.fingerprint)" }
@@ -143,21 +336,54 @@ public struct Board: Sendable, Equatable {
         }.map(\.element)
     }
 
-    private static func row(_ stack: DockerStack, _ now: Date) -> Row {
+    /// Apps do Mac, o que o Docker ocupa além dos containers e a soma do segundo plano.
+    private static func machineRows(_ snapshot: Snapshot) -> [Row] {
+        var rows = snapshot.apps.map { app in
+            Row(
+                id: rowId(app), kind: .app, title: app.name,
+                detail: Format.count(app.processCount, "processo", "processos") + (app.hostedSessions > 0 ? " · " + Format.count(app.hostedSessions, "sessão nele", "sessões nele") : ""),
+                tone: .quiet, bytes: app.memoryBytes, cpu: app.cpuPercent, provider: Provider(app), help: short(app.path),
+                action: app.canQuit ? Action(
+                    title: "Sair", isRecommended: false, confirmation: app.quittingWarning,
+                    help: "Pede ao app para sair, como o ⌘Q. Se houver algo sem salvar, ele mesmo pergunta."
+                ) : nil
+            )
+        }
+        if let docker = snapshot.docker {
+            let stacks = snapshot.projects.flatMap(\.stacks), used = stacks.reduce(0) { $0 + $1.memoryBytes }
+            let cores = Double(max(snapshot.load.cores, 1)), spent = stacks.reduce(0) { $0 + $1.cpuPercent } / cores
+            rows.append(Row(
+                id: "docker", kind: .background, title: "Docker, além dos containers", detail: "de \(Format.size(docker.memoryBytes)) reservados", tone: .quiet,
+                bytes: docker.memoryBytes - min(used, docker.memoryBytes), cpu: docker.cpuPercent.map { max(0, $0 - spent) }, provider: .docker,
+                help: "A máquina virtual do Docker guarda memória mesmo quando os containers não usam. Ela só devolve tudo quando o Docker é reiniciado."
+            ))
+        }
+        if snapshot.background.processCount > 0 {
+            rows.append(Row(
+                id: "segundo-plano", kind: .background, title: "Segundo plano", detail: Format.count(snapshot.background.processCount, "processo", "processos"),
+                tone: .quiet, bytes: snapshot.background.memoryBytes, cpu: snapshot.background.cpuPercent,
+                help: "Soma dos seus processos sem um app para mostrar. Os do próprio sistema não entram. A Ronda não mexe neles."
+            ))
+        }
+        return rows
+    }
+
+    private static func row(_ stack: DockerStack, _ now: Date, _ cores: Double, isStale: Bool) -> Row {
         let containers = Format.count(stack.containers.count, "container", "containers")
         let age = stack.startedAt.map { "no ar há \(Format.elapsed(from: $0, to: now))" }
         return Row(
             id: rowId(stack), kind: .stack, title: stack.name, detail: [containers, age].compactMap(\.self).joined(separator: " · "),
-            tone: stack.isStale(at: now) ? .attention : .live, bytes: stack.hasUsage ? stack.memoryBytes : nil, help: [stack.hasUsage ? "CPU \(Int(stack.cpuPercent.rounded()))%" : nil, stack.path.map(short)].compactMap(\.self).joined(separator: "\n"),
+            tone: isStale ? .attention : .live, bytes: stack.hasUsage ? stack.memoryBytes : nil,
+            cpu: stack.hasUsage ? stack.cpuPercent / cores : nil, since: stack.startedAt, provider: .docker, help: stack.path.map(short),
             action: Action(
-                title: "Parar", isRecommended: stack.isStale(at: now) && stack.stoppingWarning == nil, confirmation: stack.stoppingWarning,
+                title: "Parar", isRecommended: isStale && stack.stoppingWarning == nil, confirmation: stack.stoppingWarning,
                 help: "Para \(containers)." + (stack.stoppingWarning == nil ? " Nada é apagado e dá para subir de novo." : "")
             )
         )
     }
 
     private static func row(_ session: AgentSession, _ now: Date) -> Row {
-        let agent = session.agent == .claude ? "Claude" : "Codex"
+        let agent = Provider(session.agent).title
         let idle = session.lastActivity.map { "parada há \(Format.elapsed(from: $0, to: now))" }
             ?? "aberta há \(Format.elapsed(from: session.startedAt, to: now))"
         let (state, tone): (String, Row.Tone) = switch session.status {
@@ -172,9 +398,9 @@ public struct Board: Sendable, Equatable {
         }
         return Row(
             id: rowId(session), kind: .session,
-            title: session.name ?? "Sessão \(agent)",
+            title: session.displayName,
             detail: ([state] + (session.name == nil ? [] : [agent]) + (session.kind == "bg" ? ["segundo plano"] : [])).joined(separator: " · "),
-            tone: tone, bytes: session.memoryBytes,
+            tone: tone, bytes: session.memoryBytes, cpu: session.cpuPercent, since: session.isRunning ? nil : session.lastActivity ?? session.startedAt, provider: Provider(session.agent),
             help: [session.cwd.map(short), session.host.map { "aberta em \($0)" }, "pid \(session.pid)"].compactMap(\.self).joined(separator: ", ")
                 + (session.backgroundSession.map { "\nNão dá para encerrar agora: mantém aberta a sessão em segundo plano \($0)." } ?? ""),
             action: session.backgroundSession != nil ? nil : Action(
@@ -185,38 +411,39 @@ public struct Board: Sendable, Equatable {
         )
     }
 
-    private static func row(_ worktree: Worktree) -> Row {
+    private static func row(_ worktree: Worktree, _ now: Date) -> Row {
         let loose = Format.count(worktree.looseFiles, "arquivo solto", "arquivos soltos")
         let inside = Format.count(worktree.processesInside, "processo aberto", "processos abertos")
         let inUse = worktree.processesInside > 0
         let clean = worktree.ignoredFiles.isEmpty ? "limpa" : Format.count(worktree.ignoredFiles.count, "ignorado", "ignorados")
+        let merged = worktree.pullRequest.map { "PR #\($0.number) mergeado" } ?? "já na main"
+        let terminals = Format.count(worktree.idleTerminals, "terminal parado", "terminais parados")
         let (detail, tone): (String, Row.Tone) = switch worktree.state {
-        case .dead: ("já na main · \(clean)", .safe)
+        case .dead: ("\(merged) · \(clean)", .safe)
+        case .empty where !worktree.isLeftover(at: now): ("criada há pouco · ainda sem commit", .quiet)
         case .empty: ("nunca recebeu commit · \(clean)", .safe)
-        case .doneInUse: ("já na main · \(inside)", .attention)
+        case .doneInUse: ("\(merged) · \(inside)", .attention)
         case .uncommitted: inUse ? ("em uso agora · \(loose)", .live) : ("sem commit · \(loose)", .attention)
         case .alive: inUse ? ("em uso agora" + (worktree.reason == nil ? " · fora da main" : ""), .live) : ("tem commits fora da main", .quiet)
         case .unknown: (worktree.reason ?? "estado desconhecido", .unsure)
         }
         return Row(
             id: rowId(worktree), kind: .worktree, title: worktree.branch ?? (worktree.path as NSString).lastPathComponent,
-            detail: detail, tone: tone, bytes: worktree.diskBytes, help: short(worktree.path),
+            detail: detail, tone: tone, bytes: worktree.diskBytes, provider: .git, help: short(worktree.path) + (worktree.idleTerminals > 0 ? "\n\(terminals) nela" : ""),
             action: worktree.state.isDisposable ? Action(
-                title: "Apagar", isRecommended: worktree.ignoredFiles.isEmpty, confirmation: ignoredWarning(worktree),
-                help: "Move a pasta para a Lixeira. A branch continua e dá para restaurar."
+                title: "Apagar", isRecommended: worktree.ignoredFiles.isEmpty && worktree.isLeftover(at: now), confirmation: ignoredWarning(worktree),
+                help: "Move a pasta para a Lixeira. A branch continua e dá para restaurar." + (worktree.idleTerminals > 0 ? " Fica aberto: \(terminals)." : "")
             ) : nil
         )
     }
 
-    /// Arquivos ignorados não estão no git: depois de esvaziar a Lixeira, não há outra cópia.
     private static func ignoredWarning(_ worktree: Worktree) -> String? {
-        guard !worktree.ignoredFiles.isEmpty else { return nil }
-        let names = worktree.ignoredFiles.prefix(3).joined(separator: ", "), rest = worktree.ignoredFiles.count - 3
-        return "Vão junto arquivos fora do git: \(names)\(rest > 0 ? " e mais \(rest)" : ""). Apagar?"
+        worktree.ignoredSummary.map { "Vão junto arquivos fora do git: \($0). Apagar?" }
     }
 
     static func rowId(_ stack: DockerStack) -> String { "stack|\(stack.name)" }
     static func rowId(_ session: AgentSession) -> String { "sessao|\(session.pid)|\(session.startedAt.timeIntervalSince1970)" }
+    static func rowId(_ app: MachineApp) -> String { "app|\(app.pid)|\(app.startedAt.timeIntervalSince1970)" }
     static func rowId(_ worktree: Worktree) -> String { "worktree|\(worktree.path)" }
 
     /// Fim do caminho, que é a parte que identifica a pasta.

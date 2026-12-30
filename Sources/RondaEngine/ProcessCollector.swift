@@ -47,6 +47,13 @@ public enum ProcessCollector {
         return startDate(info)
     }
 
+    /// Pai de qualquer processo, inclusive os do sistema, que não entram em `collect`.
+    public static func parent(of pid: Int32) -> Int32? {
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid], info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        return info.kp_eproc.e_ppid
+    }
+
     private static func startDate(_ info: proc_bsdinfo) -> Date {
         Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
     }
@@ -148,5 +155,35 @@ struct ProcessTree {
             pending += children[id] ?? []
         }
         return result
+    }
+}
+
+extension ProcessTree {
+    /// Terminais parados no prompt, esperando um comando: shell interativo sem nada rodando embaixo.
+    /// `closing` são processos prestes a sair, que não contam como trabalho do terminal que os abriu.
+    func idleTerminals(closing: Set<Int32> = []) -> Set<Int32> {
+        var known: [Int32: Bool] = [:]
+        func isIdle(_ process: ProcessSample) -> Bool {
+            if let answer = known[process.pid] { return answer }
+            known[process.pid] = false
+            let answer = Self.isPrompt(process) && children(of: process.pid).allSatisfy { closing.contains($0.pid) || isIdle($0) }
+            known[process.pid] = answer
+            return answer
+        }
+        return Set(byPid.values.filter(isIdle).map(\.pid))
+    }
+
+    /// Um por terminal: shell aberto dentro de outro é o mesmo terminal.
+    func openTerminals(_ idle: Set<Int32>) -> [ProcessSample] {
+        idle.compactMap { byPid[$0] }.filter { !idle.contains($0.parent) }
+    }
+
+    /// Com comando ou script na linha, o shell está trabalhando mesmo sem processo filho.
+    private static func isPrompt(_ process: ProcessSample) -> Bool {
+        let words = process.words, name = process.invokedName
+        // O inshellisense fica entre o terminal e o shell só para sugerir comandos.
+        if name.hasPrefix("inshellisense") || (name == "node" && words.dropFirst().first.map { ($0 as NSString).lastPathComponent } == "is") { return true }
+        guard ["zsh", "bash", "fish", "sh"].contains(name.hasPrefix("-") ? String(name.dropFirst()) : name) else { return false }
+        return words.dropFirst().allSatisfy { $0.hasPrefix("--") || ($0.hasPrefix("-") && !$0.contains("c") && !$0.contains("s")) }
     }
 }

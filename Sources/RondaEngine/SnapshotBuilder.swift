@@ -5,25 +5,37 @@ public struct SnapshotBuilder: Sendable {
     let shell: Shell
     private let disk: DiskUsage
     private let fetch: FetchPolicy
+    let pullRequests: PullRequests
+    private let meter = LoadMeter()
+    /// Sem `git fetch` nem `gh`.
+    private let isOffline: Bool
 
-    public init(roots: [String] = [NSHomeDirectory() + "/Projetos"], shell: Shell = Shell()) {
+    public init(roots: [String] = [NSHomeDirectory() + "/Projetos"], shell: Shell = Shell(), isOffline: Bool = false) {
+        self.isOffline = isOffline
         self.roots = roots
         self.shell = shell
         disk = DiskUsage(shell: shell)
         fetch = FetchPolicy(shell: shell)
+        pullRequests = PullRequests(shell: shell)
     }
 
     public func build(fetchingRemotes: Bool = false) async -> Snapshot {
         async let docker = DockerCollector.collect(shell: shell)
+        // Primeira leitura, para a do fim ter com o que comparar.
+        _ = await meter.read(ProcessCollector.collect())
         if fetchingRemotes { await fetchRemotes() }
         return await sample(await scan(), stacks: await docker)
     }
 
     /// Parte lenta: repositórios e estado de cada worktree. O que ela encontra vale para várias amostras.
     func scan() async -> WorktreeScan {
-        let collector = WorktreeCollector(shell: shell, disk: disk)
+        let collector = WorktreeCollector(shell: shell, disk: disk, pullRequests: pullRequests)
         let (repositories, failed) = await collector.repositories(roots: roots)
-        let worktrees = await collector.collect(repositories, cwds: Self.settledDirectories(ProcessCollector.collect()))
+        let processes = ProcessCollector.collect(), idle = ProcessTree(processes).idleTerminals()
+        let worktrees = await collector.collect(
+            repositories, cwds: Self.settledDirectories(processes.filter { !idle.contains($0.pid) }),
+            terminals: ProcessTree(processes).openTerminals(idle).compactMap(\.cwd)
+        )
         return WorktreeScan(
             repositories: repositories, worktrees: worktrees,
             warnings: shell.tools.path(.git) == nil
@@ -38,31 +50,41 @@ public struct SnapshotBuilder: Sendable {
         processes.filter { now.timeIntervalSince($0.startedAt) >= 10 }.compactMap(\.cwd)
     }
 
-    /// Atualiza o `origin` dos repositórios com worktrees. Devolve se algum foi consultado agora, mesmo com falha.
+    /// Atualiza o `origin` e os PRs dos repositórios com worktrees. Devolve se algo foi consultado agora, mesmo com falha.
     @discardableResult func fetchRemotes() async -> Bool {
+        guard !isOffline else { return false }
         let (repositories, _) = await WorktreeCollector(shell: shell, disk: disk).repositories(roots: roots)
-        return await withTaskGroup(of: Bool.self) { group in
+        async let answers = pullRequests.refresh(repositories)
+        let fetched = await withTaskGroup(of: Bool.self) { group in
             for repository in repositories where !repository.linked.isEmpty {
                 group.addTask { await fetch.fetchIfNeeded(repository.path) != .recent }
             }
             return await group.reduce(false) { $0 || $1 }
         }
+        return await answers || fetched
     }
 
     /// Parte leve: processos, sessões e memória, sobre a última varredura.
     func sample(_ scan: WorktreeScan, stacks: [DockerStack]?) async -> Snapshot {
         let processes = ProcessCollector.collect()
-        let sessions = SessionCollector.collect(processes: processes, files: SessionCollector.readFiles())
+        let (load, shares) = await meter.read(processes)
+        let sessions = SessionCollector.collect(processes: processes, files: SessionCollector.readFiles(), shares: shares)
         let grouper = ProjectGrouper(repositories: scan.repositories, roots: roots)
+        let orphans = OrphanCollector.collect(
+            processes: processes, ownedPids: sessions.ownedPids, isInsideProject: { grouper.project(for: $0) != nil }
+        )
+        let tree = ProcessTree(processes), alone = orphans.flatMap { tree.subtree(of: $0.pid).map(\.pid) }
+        let apps = AppCollector.collect(
+            processes: processes, excluded: sessions.ownedPids.union(alone), sessions: sessions.sessions, running: AppCollector.running(), shares: shares
+        )
         return Snapshot(
             generatedAt: Date(),
             memory: SystemMemoryReader.read(),
             projects: grouper.group(sessions: sessions.sessions, stacks: stacks ?? [], worktrees: scan.worktrees),
             repeatedCommands: sessions.repeated,
-            orphans: OrphanCollector.collect(
-                processes: processes, ownedPids: sessions.ownedPids, isInsideProject: { grouper.project(for: $0) != nil }
-            ),
-            warnings: scan.warnings + (stacks == nil ? ["Docker ausente ou parado"] : [])
+            orphans: orphans,
+            warnings: scan.warnings + (stacks == nil ? ["Docker ausente ou parado"] : []),
+            load: load, apps: apps.apps, docker: apps.docker, background: apps.background
         )
     }
 }

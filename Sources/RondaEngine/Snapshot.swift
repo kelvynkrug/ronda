@@ -8,8 +8,14 @@ public struct Snapshot: Codable, Sendable, Equatable {
     public var orphans: [Orphan]
     /// Fontes que não puderam ser lidas. Lista vazia significa leitura completa.
     public var warnings: [String]
+    public var load = MachineLoad()
+    public var apps: [MachineApp] = []
+    /// Máquina virtual e serviços do Docker, com os containers dentro. `nil` quando ele não está aberto.
+    public var docker: Background?
+    public var background = Background()
 
     func target(of row: Board.Row) -> ActionTarget? {
+        if let app = apps.first(where: { Board.rowId($0) == row.id }) { return .app(app) }
         for project in projects {
             if let stack = project.stacks.first(where: { Board.rowId($0) == row.id }) { return .stack(stack) }
             if let session = project.sessions.first(where: { Board.rowId($0) == row.id }) { return .session(session) }
@@ -43,7 +49,7 @@ public struct Project: Codable, Sendable, Equatable {
 }
 
 public struct AgentSession: Codable, Sendable, Equatable {
-    public enum Agent: String, Codable, Sendable { case claude, codex }
+    public enum Agent: String, Codable, Sendable { case claude, codex, grok }
 
     public var pid: Int32
     public var agent: Agent
@@ -52,6 +58,8 @@ public struct AgentSession: Codable, Sendable, Equatable {
     public var memoryBytes: UInt64
     public var processCount: Int
     public var cpuSeconds: Double = 0
+    /// Fatia da CPU inteira da máquina, de 0 a 100.
+    public var cpuPercent: Double?
     /// Aplicativo que hospeda a sessão (Orca, Terminal), quando dá para saber.
     public var host: String?
     // Campos do arquivo de sessão do Claude: ausentes quando não há arquivo.
@@ -74,8 +82,10 @@ public struct AgentSession: Codable, Sendable, Equatable {
     /// Comandos que o agente deixou rodando.
     public var openCommands = 0
 
+    var displayName: String { name ?? "Sessão \(Provider(agent).title)" }
+
     /// O que o usuário precisa saber antes de encerrar. `nil` quando não há risco.
-    var closingWarning: String? {
+    var closingRisk: String? {
         let doing: String? = switch status {
         case "busy": "Está trabalhando agora"
         case "shell": "Tem um comando rodando"
@@ -83,8 +93,10 @@ public struct AgentSession: Codable, Sendable, Equatable {
         default: openCommands > 0 ? "Deixou " + Format.count(openCommands, "comando aberto", "comandos abertos") : nil
         }
         let warnings = [doing, isResumable ? nil : "A conversa não pode ser retomada pela Ronda"].compactMap(\.self)
-        return warnings.isEmpty ? nil : warnings.joined(separator: ". ") + (isResumable ? ". Hibernar mesmo assim?" : ". Encerrar mesmo assim?")
+        return warnings.isEmpty ? nil : warnings.joined(separator: ". ")
     }
+
+    var closingWarning: String? { closingRisk.map { $0 + (isResumable ? ". Hibernar mesmo assim?" : ". Encerrar mesmo assim?") } }
 }
 
 public struct DockerContainer: Codable, Sendable, Equatable {
@@ -104,14 +116,17 @@ public struct DockerStack: Codable, Sendable, Equatable {
     public var containers: [DockerContainer]
 
     public var memoryBytes: UInt64 { containers.reduce(0) { $0 + ($1.memoryBytes ?? 0) } }
+    /// Como o Docker informa: 100 é um núcleo inteiro.
     public var cpuPercent: Double { containers.reduce(0) { $0 + ($1.cpuPercent ?? 0) } }
     public var hasUsage: Bool { containers.contains { $0.memoryBytes != nil } }
     public var startedAt: Date? { containers.compactMap(\.startedAt).min() }
 
-    var stoppingWarning: String? {
+    var stoppingRisk: String? {
         let lost = containers.filter(\.isTemporary).count
-        return lost == 0 ? nil : Format.count(lost, "container temporário será apagado", "containers temporários serão apagados") + " ao parar. Parar mesmo assim?"
+        return lost == 0 ? nil : Format.count(lost, "container temporário será apagado", "containers temporários serão apagados") + " ao parar"
     }
+
+    var stoppingWarning: String? { stoppingRisk.map { $0 + ". Parar mesmo assim?" } }
 }
 
 public struct Worktree: Codable, Sendable, Equatable {
@@ -127,6 +142,16 @@ public struct Worktree: Codable, Sendable, Equatable {
     public var processesInside: Int
     public var diskBytes: UInt64?
     public var lastFetch: Date?
+    /// Terminais abertos nela sem nada rodando. Não contam como uso.
+    public var idleTerminals = 0
+    public var pullRequest: MergedPullRequest?
+    public var createdAt: Date?
+
+    /// Arquivos ignorados não estão no git: depois de esvaziar a Lixeira, não há outra cópia.
+    var ignoredSummary: String? {
+        guard !ignoredFiles.isEmpty else { return nil }
+        return ignoredFiles.prefix(3).joined(separator: ", ") + (ignoredFiles.count > 3 ? " e mais \(ignoredFiles.count - 3)" : "")
+    }
 }
 
 public struct RepeatedCommand: Codable, Sendable, Equatable {

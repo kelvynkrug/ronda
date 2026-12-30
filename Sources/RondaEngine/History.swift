@@ -22,7 +22,7 @@ public struct HistoryEntry: Codable, Sendable, Equatable, Identifiable {
         switch undo {
         case .restoreWorktree(let item): (item.repository as NSString).lastPathComponent
         case .resumeSession(let ticket): (ticket.cwd as NSString).lastPathComponent
-        case .startStack, .none: nil
+        case .startStack, .openApp, .none: nil
         }
     }
 
@@ -34,6 +34,7 @@ public enum Undo: Codable, Sendable, Equatable {
     case startStack(containers: [String])
     case resumeSession(SessionTicket)
     case restoreWorktree(TrashedWorktree)
+    case openApp(path: String)
     case none
 
     var progress: String {
@@ -41,6 +42,7 @@ public enum Undo: Codable, Sendable, Equatable {
         case .startStack: "Subindo de novo"
         case .resumeSession: "Abrindo a conversa"
         case .restoreWorktree: "Trazendo de volta"
+        case .openApp: "Abrindo"
         case .none: ""
         }
     }
@@ -50,6 +52,7 @@ public enum Undo: Codable, Sendable, Equatable {
         case .startStack: "Subir de novo"
         case .resumeSession: "Retomar"
         case .restoreWorktree: "Restaurar"
+        case .openApp: "Abrir de novo"
         case .none: nil
         }
     }

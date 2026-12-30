@@ -155,7 +155,7 @@ private struct FakeDocker {
     @Test @MainActor func monitorAsksConfirmsAndUndoes() async throws {
         let docker = try FakeDocker(["c1", "c2"], temporary: "c2")
         defer { try? FileManager.default.removeItem(at: docker.folder) }
-        let defaults = try #require(UserDefaults(suiteName: "ronda-teste-" + UUID().uuidString))
+        let defaults = try testDefaults()
         let monitor = RondaMonitor(
             builder: SnapshotBuilder(roots: [docker.folder.path + "/nada"], shell: docker.actions.shell), defaults: defaults,
             history: History(directory: docker.folder.appendingPathComponent("dados"))

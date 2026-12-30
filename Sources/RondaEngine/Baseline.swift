@@ -18,9 +18,9 @@ public enum Baseline {
         let parts = calendar.dateComponents([.year, .month, .day], from: snapshot.generatedAt)
         return BaselineRecord(
             day: String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0),
-            worktrees: snapshot.projects.flatMap(\.worktrees).filter(\.state.isDisposable).count,
+            worktrees: snapshot.projects.flatMap(\.worktrees).filter { $0.state.isDisposable && $0.isLeftover(at: snapshot.generatedAt) }.count,
             sessions: snapshot.projects.flatMap(\.sessions).filter { $0.isStale(at: snapshot.generatedAt) }.count,
-            stacks: snapshot.projects.flatMap(\.stacks).filter { $0.isStale(at: snapshot.generatedAt) }.count
+            stacks: snapshot.projects.reduce(0) { total, project in total + project.stacks.filter { project.isStale($0, at: snapshot.generatedAt) }.count }
         )
     }
 

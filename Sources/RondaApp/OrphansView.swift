@@ -8,25 +8,33 @@ struct OrphansView: View {
     let kept: [Board.Row]
     @State private var showsKept = false
 
+    private var isExpanded: Bool { monitor.isExpanded("orfaos", default: !orphans.isEmpty) }
+
     var body: some View {
-        if !orphans.isEmpty || !kept.isEmpty { SectionHeader(title: "Órfãos").foregroundStyle(Theme.mudo) }
+        if !orphans.isEmpty || !kept.isEmpty {
+            SectionHeader(title: "Órfãos", weight: Format.size(orphans.reduce(0) { $0 + ($1.bytes ?? 0) }), isExpanded: isExpanded, needsAttention: !isExpanded && !orphans.isEmpty) {
+                monitor.setExpanded("orfaos", !isExpanded)
+            }
+            if isExpanded { Card { items } }
+        }
+    }
+
+    @ViewBuilder private var items: some View {
         ForEach(orphans) { row in
-            ItemRow(row: row) { _ in button("checkmark.circle", "Manter sempre: não listar de novo") { monitor.setKept(row, true) } }
+            ItemRow(row: row, value: row.value(.memory), share: share(row)) { _ in CircleButton(symbol: "checkmark.circle", label: "Manter sempre: não listar de novo") { monitor.setKept(row, true) } }
         }
         if !kept.isEmpty {
             Disclosure(title: Format.count(kept.count, "mantido por você", "mantidos por você"), isExpanded: $showsKept)
             if showsKept {
                 ForEach(kept) { row in
-                    ItemRow(row: row) { _ in button("arrow.uturn.backward", "Voltar a listar") { monitor.setKept(row, false) } }
+                    ItemRow(row: row, value: row.value(.memory), share: share(row)) { _ in CircleButton(symbol: "arrow.uturn.backward", label: "Voltar a listar") { monitor.setKept(row, false) } }
                 }
             }
         }
     }
 
-    private func button(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).font(.system(size: 13)).frame(width: 24, height: 24).contentShape(.rect) }
-            .buttonStyle(QuietButtonStyle())
-            .help(label)
-            .accessibilityLabel(label)
+    private func share(_ row: Board.Row) -> Double {
+        let peak = (orphans + kept).compactMap(\.bytes).max() ?? 0
+        return peak == 0 ? 0 : (Double(row.bytes ?? 0) / Double(peak)).squareRoot()
     }
 }

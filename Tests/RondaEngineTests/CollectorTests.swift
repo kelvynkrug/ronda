@@ -181,16 +181,19 @@ private func file(_ json: String) throws -> SessionFile { try JSONDecoder().deco
         func session(_ activity: Date?) -> AgentSession {
             AgentSession(pid: 1, agent: .claude, startedAt: old, memoryBytes: 1, processCount: 1, lastActivity: activity)
         }
+        func stack(_ name: String) -> DockerStack {
+            DockerStack(name: name, path: nil, containers: [DockerContainer(id: name, name: name, startedAt: old, memoryBytes: 1, cpuPercent: 0)])
+        }
         func worktree(_ state: WorktreeState) -> Worktree {
-            Worktree(path: "/w", repository: "/r", state: state, looseFiles: 0, ignoredFiles: [], processesInside: 0)
+            Worktree(path: "/w", repository: "/r", state: state, looseFiles: 0, ignoredFiles: [], processesInside: 0, createdAt: old)
         }
         let snapshot = Snapshot(
             generatedAt: start, memory: SystemMemory(totalBytes: 1, usedBytes: 1, swapUsedBytes: 0, pressure: .normal),
             projects: [Project(
                 name: "r", path: "/r", sessions: [session(old), session(start), session(nil)],
-                stacks: [DockerStack(name: "s", path: nil, containers: [DockerContainer(id: "a", name: "a", startedAt: old, memoryBytes: 1, cpuPercent: 0)])],
+                stacks: [stack("em uso")],
                 worktrees: WorktreeState.allCases.map(worktree)
-            )], repeatedCommands: [], orphans: [], warnings: []
+            ), Project(name: "q", path: "/q", sessions: [], stacks: [stack("parada")], worktrees: [])], repeatedCommands: [], orphans: [], warnings: []
         )
         let encoded = try JSONEncoder().encode(snapshot)
         #expect(try JSONDecoder().decode(Snapshot.self, from: encoded) == snapshot)

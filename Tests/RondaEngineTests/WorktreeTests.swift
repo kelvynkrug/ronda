@@ -64,11 +64,8 @@ import Testing
         var facts = try await box.facts()
         #expect(facts.contentIsInBase == false)
         #expect(WorktreeClassifier.classify(facts).state == .alive)
-        facts.mergedPullRequest = .init(containsLocalHead: true)
+        facts.mergedPullRequest = MergedPullRequest(number: 7)
         #expect(WorktreeClassifier.classify(facts).state == .dead)
-        // PR de outra branch com o mesmo nome, ou commit local depois do merge.
-        facts.mergedPullRequest = .init(containsLocalHead: false)
-        #expect(WorktreeClassifier.classify(facts).state == .alive)
     }
 
     @Test(arguments: ["novo.txt", "f.txt"]) func looseFileIsUncommitted(name: String) async throws {

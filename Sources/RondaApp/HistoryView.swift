@@ -20,7 +20,7 @@ struct HistoryView: View {
                 .padding(.horizontal, 24)
             }
         }
-        .padding(8)
+        .padding(EdgeInsets(top: 4, leading: 12, bottom: 12, trailing: 12))
     }
 
     @ViewBuilder private func row(_ entry: HistoryEntry) -> some View {
@@ -28,7 +28,7 @@ struct HistoryView: View {
         if let activity = monitor.activities[id] {
             ActivityRow(activity: activity, icon: entry.icon, title: entry.title, confirmTitle: "", confirm: {}, dismiss: { monitor.dismiss(id) }, undo: { _ in })
         } else {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 RowIcon(name: entry.icon, color: entry.state == .failed ? Theme.coral : Theme.mudo)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(entry.title).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
@@ -43,7 +43,7 @@ struct HistoryView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(height: 38)
+            .frame(height: 44)
             .opacity(entry.state == .undone ? 0.7 : 1)
             .help("\(entry.title)\n\(detail(entry))\n\(entry.date.formatted(date: .abbreviated, time: .shortened))")
         }
@@ -65,6 +65,7 @@ private extension HistoryEntry {
         switch undo {
         case .startStack: "shippingbox"
         case .restoreWorktree: "arrow.triangle.branch"
+        case .openApp: "macwindow"
         case .resumeSession, .none: "terminal"
         }
     }

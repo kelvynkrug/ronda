@@ -19,10 +19,12 @@ public struct Repository: Sendable, Equatable {
 public struct WorktreeCollector: Sendable {
     let shell: Shell
     let disk: DiskUsage
+    let pullRequests: PullRequests?
 
-    public init(shell: Shell, disk: DiskUsage) {
+    init(shell: Shell, disk: DiskUsage, pullRequests: PullRequests? = nil) {
         self.shell = shell
         self.disk = disk
+        self.pullRequests = pullRequests
     }
 
     /// Repositórios principais até `depth` níveis abaixo das raízes. Pasta com arquivo `.git` é worktree
@@ -90,18 +92,18 @@ public struct WorktreeCollector: Sendable {
         )
     }
 
-    /// Classifica as worktrees ligadas. `cwds` são os diretórios dos processos vivos.
-    public func collect(_ repositories: [Repository], cwds: [String]) async -> [Worktree] {
+    /// Classifica as worktrees ligadas. `cwds` são os diretórios dos processos vivos e `terminals`, os dos terminais parados.
+    public func collect(_ repositories: [Repository], cwds: [String], terminals: [String] = []) async -> [Worktree] {
         await withTaskGroup(of: [Worktree].self) { group in
             for repository in repositories where !repository.linked.isEmpty {
-                group.addTask { await collect(repository, cwds: cwds) }
+                group.addTask { await collect(repository, cwds: cwds, terminals: terminals) }
             }
             return await group.reduce(into: []) { $0 += $1 }
         }.sorted { $0.path < $1.path }
     }
 
-    private func collect(_ repository: Repository, cwds: [String]) async -> [Worktree] {
-        let reader = WorktreeFactsReader(shell: shell)
+    private func collect(_ repository: Repository, cwds: [String], terminals: [String]) async -> [Worktree] {
+        let reader = WorktreeFactsReader(shell: shell, pullRequests: pullRequests)
         let base = await reader.baseBranch(of: repository.path)
         let lastFetch = FetchPolicy.lastFetch(of: repository.path)
         return await withTaskGroup(of: Worktree.self) { group in
@@ -114,7 +116,9 @@ public struct WorktreeCollector: Sendable {
                         path: entry.path, repository: repository.path, branch: facts.branch, head: facts.head,
                         state: verdict.state, reason: verdict.reason, looseFiles: facts.looseFiles ?? 0,
                         ignoredFiles: facts.ignoredFiles, processesInside: inside,
-                        diskBytes: facts.missing ? nil : await disk.size(of: entry.path), lastFetch: lastFetch
+                        diskBytes: facts.missing ? nil : await disk.size(of: entry.path), lastFetch: lastFetch,
+                        idleTerminals: terminals.filter { PathMatch.contains(entry.path, $0) }.count, pullRequest: facts.mergedPullRequest,
+                        createdAt: (try? FileManager.default.attributesOfItem(atPath: entry.path + "/.git"))?[.creationDate] as? Date
                     )
                 }
             }

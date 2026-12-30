@@ -95,7 +95,7 @@ private struct Bench {
         try await detached(1)
         _ = try await bench.actions.check(shown)
         try await detached(20)
-        await #expect(throws: ActionError("há processo aberto nela")) { try await bench.actions.check(shown) }
+        await #expect(throws: ActionError("há processo aberto nela: sleep")) { try await bench.actions.check(shown) }
     }
 
     @Test func putsTheFolderBackWhenSomethingEntersDuringTheMove() async throws {

@@ -20,6 +20,7 @@ struct WorktreeActions: Sendable {
     let shell: Shell
     /// Onde ficam as cópias dos registros.
     let registries: URL
+    var pullRequests: PullRequests?
     /// Tempo para um comando de passagem sair da pasta.
     var patience: Double = 3
     var dockerTimeout: Double = 8
@@ -34,22 +35,24 @@ struct WorktreeActions: Sendable {
 
     // MARK: apagar
 
-    /// Lê a worktree do zero, sem confiar no que está na tela.
-    func check(_ shown: Worktree) async throws -> TrashedWorktree {
+    /// Lê a worktree do zero, sem confiar no que está na tela. `closing` são as sessões e stacks que vão sair antes dela.
+    @discardableResult func check(_ shown: Worktree, closing: (sessions: [AgentSession], stacks: [DockerStack]) = ([], [])) async throws -> TrashedWorktree {
         guard let list = try? await shell.git(["worktree", "list", "--porcelain", "-z"], in: shown.repository), list.ok,
               let entry = WorktreeCollector.parseList(list.text).dropFirst().first(where: { Self.isSame($0.path, shown.path) }) else {
             throw ActionError("a worktree não está mais no repositório")
         }
         // Docker parado não tem container no ar. Docker travado pode ter, e aí não dá para saber.
         if let ps = try? await shell.run(.docker, ["ps", "-q"], timeout: dockerTimeout), ps.timedOut { throw ActionError("o Docker não respondeu, e uma stack pode estar usando a pasta") }
-        if let stack = await DockerCollector.inventory(shell: shell)?.stacks(usage: [:]).first(where: { $0.path.map { isInside($0, shown.path) } == true }) {
+        if let stack = await DockerCollector.inventory(shell: shell)?.stacks(usage: [:]).first(where: { stack in
+            !closing.stacks.contains { $0.name == stack.name } && stack.path.map { isInside($0, shown.path) } == true
+        }) {
             throw ActionError("a stack \(stack.name) usa esta pasta")
         }
-        guard await isFree(shown.path, patience: patience) else { throw ActionError("há processo aberto nela") }
+        if let program = await openProgram(shown.path, patience: patience, closing: closing.sessions) { throw ActionError("há processo aberto nela: \(program)") }
 
         var current = entry
         current.path = shown.path
-        let reader = WorktreeFactsReader(shell: shell)
+        let reader = WorktreeFactsReader(shell: shell, pullRequests: pullRequests)
         let facts = await reader.read(current, base: await reader.baseBranch(of: shown.repository), processesInside: 0)
         let verdict = WorktreeClassifier.classify(facts)
         guard verdict.state.isDisposable else { throw ActionError(Self.reason(verdict, facts)) }
@@ -108,7 +111,7 @@ struct WorktreeActions: Sendable {
             throw ActionError("não foi possível ler o git")
         }
         guard status.stdout.isEmpty, try await isAt(plan, path) else { throw ActionError("ela mudou agora há pouco, confira de novo") }
-        guard await isFree(path, patience: 0) else { throw ActionError("um processo acabou de abrir nela") }
+        if let program = await openProgram(path, patience: 0) { throw ActionError("um processo acabou de abrir nela: \(program)") }
     }
 
     /// Mesma branch e mesmo commit de quando a ação foi decidida.
@@ -117,18 +120,23 @@ struct WorktreeActions: Sendable {
         return head.text.split(whereSeparator: \.isNewline).map(String.init) == [item.head, "refs/heads/" + item.branch]
     }
 
-    /// Ninguém com a pasta de trabalho dentro dela. Um `git` de passagem ganha `patience` segundos para sair.
-    private func isFree(_ path: String, patience: Double) async -> Bool {
+    /// Quem está com a pasta de trabalho dentro dela, ou `nil`. Um `git` de passagem ganha `patience` segundos para sair.
+    /// Terminal parado não conta: a pasta dele muda de lugar junto e volta com ela.
+    private func openProgram(_ path: String, patience: Double, closing: [AgentSession] = []) async -> String? {
         let deadline = Date().addingTimeInterval(patience)
         while true {
             // Só recusa com uma leitura iniciada depois do prazo: uma demorada pode trazer quem já saiu.
             let isLast = Date() >= deadline, processes = ProcessCollector.collect()
             // A varredura da própria Ronda roda `git`, `du` e `find` dentro das worktrees.
-            let own = Set(ProcessTree(processes).subtree(of: getpid()).map(\.pid))
-            let inside = processes.filter { !own.contains($0.pid) && $0.cwd.map { isInside($0, path) } == true }
+            let tree = ProcessTree(processes), leaving = closing.filter { tree.byPid[$0.pid]?.startedAt == $0.startedAt }.map(\.pid)
+            let excluded = Set((leaving + [getpid()]).flatMap { tree.subtree(of: $0).map(\.pid) }).union(tree.idleTerminals(closing: Set(leaving)))
+            let inside = processes.filter { !excluded.contains($0.pid) && $0.cwd.map { isInside($0, path) } == true }
             let sessions = SessionCollector.collect(processes: processes, files: SessionCollector.readFiles(configDirs: configDirs())).sessions
-            if inside.isEmpty, !sessions.contains(where: { $0.projectDirectory.map { isInside($0, path) } == true }) { return true }
-            if isLast || !inside.allSatisfy({ Date().timeIntervalSince($0.startedAt) < 10 }) { return false }
+            let session = sessions.first { session in !leaving.contains(session.pid) && session.projectDirectory.map { isInside($0, path) } == true }
+            if inside.isEmpty, session == nil { return nil }
+            if isLast || !inside.allSatisfy({ Date().timeIntervalSince($0.startedAt) < 10 }) {
+                return inside.first.map(SessionCollector.displayName) ?? session?.name ?? "sessão de agente"
+            }
             try? await Task.sleep(for: .milliseconds(300))
         }
     }

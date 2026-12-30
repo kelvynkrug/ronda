@@ -97,7 +97,7 @@ public enum SessionCollector {
         public var ownedPids: Set<Int32>
     }
 
-    public static func collect(processes: [ProcessSample], files: [SessionFile]) -> Result {
+    public static func collect(processes: [ProcessSample], files: [SessionFile], shares: [Int32: Double] = [:], parent: (Int32) -> Int32? = ProcessCollector.parent) -> Result {
         let tree = ProcessTree(processes)
         var fileByPid: [Int32: SessionFile] = [:]
         for file in files {
@@ -129,7 +129,8 @@ public enum SessionCollector {
                 pid: process.pid, agent: item.agent, cwd: process.cwd ?? file?.cwd, startedAt: process.startedAt,
                 memoryBytes: members.reduce(0) { $0 + $1.memoryBytes }, processCount: members.count,
                 cpuSeconds: members.reduce(0) { $0 + $1.cpuSeconds },
-                host: host(of: process, in: tree),
+                cpuPercent: shares[process.pid] == nil ? nil : members.reduce(0) { $0 + (shares[$1.pid] ?? 0) },
+                host: host(of: process, in: tree, parent),
                 sessionId: file?.sessionId, name: file?.name, kind: file?.kind, status: file?.status,
                 lastActivity: file?.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }, configDir: file?.configDir,
                 jobId: file?.jobId, isResumable: file?.hasTranscript ?? false, projectDirectory: file?.cwd,
@@ -172,6 +173,7 @@ public enum SessionCollector {
         if agent == .claude {
             return ["daemon", "mcp", "bg-pty-host", "--bg-pty-host", "bg-spare", "--bg-spare"].contains(arguments.first)
         }
+        if agent == .grok { return arguments.first == "mcp" }
         let withValue: Set = ["-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox", "-a", "--ask-for-approval", "--enable", "--disable"]
         var rest = arguments[...]
         while let option = rest.first, option.hasPrefix("-") { rest = rest.dropFirst(withValue.contains(option) ? 2 : 1) }
@@ -183,6 +185,7 @@ public enum SessionCollector {
         let name = process.invokedName, executable = (process.path as NSString).lastPathComponent
         if name == "claude" || process.path.contains("/claude/versions/") { return (.claude, Array(words.dropFirst())) }
         if name == "codex" || executable == "codex" { return (.codex, Array(words.dropFirst())) }
+        if name == "grok" || process.path.contains("/.grok/") { return (.grok, Array(words.dropFirst())) }
         if name == "node", words.count > 1 {
             switch (words[1] as NSString).lastPathComponent {
             case "claude": return (.claude, Array(words.dropFirst(2)))
@@ -198,12 +201,19 @@ public enum SessionCollector {
         !process.arguments.isEmpty && !ProcessNames.shells.contains(process.invokedName) && process.invokedName != "caffeinate"
     }
 
-    private static func host(of process: ProcessSample, in tree: ProcessTree) -> String? {
-        for ancestor in tree.ancestors(of: process.pid) {
-            if let range = ancestor.path.range(of: ".app/") {
-                return (String(ancestor.path[..<range.lowerBound]) as NSString).lastPathComponent
-            }
+    private static func host(of process: ProcessSample, in tree: ProcessTree, _ parent: (Int32) -> Int32?) -> String? {
+        var ancestors = tree.ancestors(of: process.pid)
+        // O `login` do terminal é do sistema, então não vem na leitura e corta a linha. O pai dele continua do outro lado.
+        if let cut = (ancestors.last ?? process).parent as Int32?, cut > 1, let above = parent(cut), let next = tree.byPid[above] {
+            ancestors += [next] + tree.ancestors(of: above)
+        }
+        // Um servidor de terminal pode ter perdido o pai. Aí quem responde pelo shell ainda aponta para o app.
+        for ancestor in ancestors + ancestors.compactMap({ tree.byPid[AppCollector.responsible($0.pid)] }) {
             if (ancestor.path as NSString).lastPathComponent.hasPrefix("orca") { return "Orca" }
+            // O próprio Claude vem num pacote `.app`, mas não hospeda ninguém.
+            guard let bundle = AppCollector.bundlePath(ancestor.path), !bundle.contains("/claude/versions/") else { continue }
+            let name = AppCollector.name(of: bundle)
+            return name.hasPrefix("Orca") ? "Orca" : name
         }
         return nil
     }

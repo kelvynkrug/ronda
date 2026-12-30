@@ -1,101 +1,94 @@
 import RondaEngine
 import SwiftUI
 
+/// Marca, avisos e os comandos do app.
 struct HeaderView: View {
+    let monitor: RondaMonitor
     let board: Board
+    @Binding var showsHistory: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                KeyShape().stroke(Theme.mudo, style: StrokeStyle(lineWidth: 1.7, lineCap: .round)).frame(width: 16, height: 16)
-                Text("Ronda").font(Theme.mono(13, .bold)).kerning(0.5).foregroundStyle(Theme.mudo)
-                Spacer()
-                chip
+        HStack(spacing: 2) {
+            RadarMark(size: 20)
+            Text("Ronda").font(Theme.rounded(15)).padding(.leading, 5).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if let note { Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).lineLimit(1).padding(.trailing, 4) }
+            if !board.warnings.isEmpty {
+                Image(systemName: "exclamationmark.triangle").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ambar).frame(width: 28, height: 28)
+                    .help(board.warnings.joined(separator: "\n"))
+                    .accessibilityLabel("Avisos: " + board.warnings.joined(separator: ". "))
             }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(Format.gigabytes(board.memory.usedBytes)).font(Theme.mono(34, .bold)).kerning(-1).contentTransition(.numericText())
-                Text("GB em uso de \(Int((Double(board.memory.totalBytes) / 1_073_741_824).rounded()))").font(.system(size: 13)).foregroundStyle(Theme.mudo)
-                Spacer()
-                pressure
-            }
-            .padding(.top, 4)
-            WeightBar(shares: shares, total: board.memory.usedBytes).padding(.top, 9)
-            legend.padding(.top, 7)
+            CircleButton(symbol: "clock.arrow.circlepath", label: "Histórico", hint: "O que a Ronda já fez, com como desfazer (⌘Y)") { showsHistory = true }
+                .keyboardShortcut("y")
+            CircleButton(symbol: "arrow.clockwise", label: "Varrer de novo", hint: "Varrer de novo e pôr a lista em ordem (⌘R)") { monitor.refresh() }
+                .disabled(monitor.isScanning)
+                .keyboardShortcut("r")
+            CircleButton(symbol: "power", label: "Sair da Ronda", hint: "Sair da Ronda (⌘Q)") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
         }
-        .padding(EdgeInsets(top: 13, leading: 16, bottom: 11, trailing: 16))
+        .padding(EdgeInsets(top: 11, leading: 16, bottom: 0, trailing: 10))
     }
 
-    private var chip: some View {
-        let bytes = board.reclaimableBytes, color = board.needsAttention && bytes > 0 ? Theme.ambar : Theme.menta
-        return Text(bytes > 0 ? "\(Format.size(bytes)) sem uso há 24 h" : "nada parado")
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.14), in: Capsule())
-            .help("Memória de sessões sem atividade e stacks no ar há mais de 24 h")
-    }
-
-    private var pressure: some View {
-        let (text, color): (String, Color) = switch board.memory.pressure {
-        case .normal: ("pressão normal", Theme.menta)
-        case .warning: ("pressão alta", Theme.ambar)
-        case .critical: ("pressão crítica", Theme.ambar)
-        case .unknown: ("pressão desconhecida", Theme.mudo)
+    /// Só aparece quando há algo a dizer: no dia a dia a leitura é sempre de agora.
+    private var note: String? {
+        if monitor.isScanning { return "varrendo worktrees…" }
+        return switch board.remote {
+        case .unconfirmed: "main remota sem leitura"
+        case .read(let date) where Date().timeIntervalSince(date) > 600: "main lida há \(Format.elapsed(from: date, to: Date()))"
+        case .none, .read: nil
         }
-        return HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(text).font(.system(size: 12)).foregroundStyle(Theme.mudo)
-        }
-        .help("Swap em uso: \(Format.size(board.memory.swapUsedBytes))")
-    }
-
-    private var shares: [WeightBar.Share] {
-        let heavy = board.groups.filter { $0.memoryBytes > 0 }
-        let rest = heavy.dropFirst(Theme.projetos.count).reduce(0) { $0 + $1.memoryBytes }
-        return zip(heavy, Theme.projetos).map { WeightBar.Share(id: $0.id, name: $0.title, bytes: $0.memoryBytes, color: $1) }
-            + (rest > 0 ? [WeightBar.Share(id: "outros", name: "outros", bytes: rest, color: Theme.mudo)] : [])
-    }
-
-    private var legend: some View {
-        HStack(spacing: 12) {
-            ForEach(shares) { share in
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(share.color).frame(width: 8, height: 8)
-                    Text(share.name).lineLimit(1).truncationMode(.middle)
-                }
-                .help("\(share.name): \(Format.size(share.bytes))")
-            }
-        }
-        .font(.system(size: 11))
-        .foregroundStyle(Theme.mudo)
     }
 }
 
-/// Peso de cada projeto dentro da memória em uso. O trecho vazio é o resto do sistema.
-private struct WeightBar: View {
-    struct Share: Identifiable {
-        var id: String
-        var name: String
-        var bytes: UInt64
-        var color: Color
-    }
-
-    let shares: [Share]
-    let total: UInt64
+struct HistoryHeader: View {
+    let back: () -> Void
 
     var body: some View {
-        GeometryReader { geometry in
-            HStack(spacing: 2) {
-                ForEach(shares) { share in
-                    share.color.frame(width: max(2, geometry.size.width * Double(share.bytes) / Double(max(total, 1)) - 2))
-                }
-            }
+        HStack(spacing: 6) {
+            CircleButton(symbol: "chevron.left", label: "Voltar", hint: "Voltar (Esc)", action: back).keyboardShortcut(.cancelAction)
+            Text("Histórico").font(Theme.rounded(15)).accessibilityAddTraits(.isHeader)
+            Spacer()
         }
-        .frame(height: 8)
-        .background(Theme.elevado)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .accessibilityElement()
-        .accessibilityLabel("Peso por projeto: " + shares.map { "\($0.name) \(Format.size($0.bytes))" }.joined(separator: ", "))
+        .padding(EdgeInsets(top: 11, leading: 10, bottom: 6, trailing: 10))
+    }
+}
+
+/// O que dá para liberar agora. A lista só aparece depois do clique, e nada sai sem confirmar.
+struct SweepCard: View {
+    let monitor: RondaMonitor
+    let sweep: Batch
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Image(systemName: "sparkles").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.menta)
+                .frame(width: 34, height: 34).background(Theme.menta.opacity(0.18), in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(Theme.rounded(14))
+                Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
+            }
+            .lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 4)
+            Button("Rever") { monitor.start(sweep) }
+                .buttonStyle(ActionButtonStyle(kind: .filled))
+                .help("Mostra a lista antes. Você escolhe o que entra.")
+        }
+        .padding(EdgeInsets(top: 9, leading: 10, bottom: 9, trailing: 12))
+        .background(
+            LinearGradient(colors: [Theme.menta.opacity(0.16), Theme.menta.opacity(0.05)], startPoint: .leading, endPoint: .trailing),
+            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+        )
+        .overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.menta.opacity(0.22)) }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Apagar worktree só manda para a Lixeira, então disco não entra em "liberar".
+    private var title: String {
+        let freed = sweep.freed
+        if freed.memory > 0 { return "Dá para liberar até " + Format.size(freed.memory) }
+        return freed.disk > 0 ? Format.size(freed.disk) + " podem ir para a Lixeira" : "Há itens parados para encerrar"
+    }
+
+    private var note: String {
+        sweep.note + " sem uso" + (sweep.freed.memory > 0 && sweep.freed.disk > 0 ? " · \(Format.size(sweep.freed.disk)) vão para a Lixeira" : "")
     }
 }

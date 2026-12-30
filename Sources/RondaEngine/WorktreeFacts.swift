@@ -2,6 +2,7 @@ import Foundation
 
 struct WorktreeFactsReader: Sendable {
     let shell: Shell
+    var pullRequests: PullRequests?
 
     /// Branch padrão remota (`origin/main`). Sem `origin/HEAD`, só aceita quando existe apenas uma entre main e master.
     func baseBranch(of repository: String) async -> String? {
@@ -47,7 +48,10 @@ struct WorktreeFactsReader: Sendable {
         if let base {
             facts.headIsAncestorOfBase = await isAncestor(start.commit, of: base, in: entry.path)
             if facts.headIsAncestorOfBase == false { facts.contentIsInBase = await contentIsInBase(start.commit, base: base, in: entry.path) }
-            if let branch = start.branch { facts.hasOwnCommits = await hasOwnCommits(branch, in: entry.path) }
+            if let branch = start.branch {
+                facts.hasOwnCommits = await hasOwnCommits(branch, in: entry.path)
+                facts.mergedPullRequest = await mergedPullRequest(branch, start.commit, base: base, in: entry.path)
+            }
         }
 
         if indexFacts?.hiddenEdits == true { facts.doubt = "tem arquivos marcados para o git ignorar mudanças" }
@@ -103,6 +107,19 @@ struct WorktreeFactsReader: Sendable {
         return found.text.split(separator: "\0").contains { path in
             path.hasSuffix("/.git") || FileManager.default.fileExists(atPath: path.dropLast("objects".count) + "HEAD")
         }
+    }
+
+    /// O PR que levou exatamente este trabalho: a ponta local é o último commit dele ou um anterior.
+    private func mergedPullRequest(_ branch: String, _ commit: String, base: String, in path: String) async -> MergedPullRequest? {
+        guard let pullRequests, let common = try? await shell.git(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: path), common.ok else { return nil }
+        let repository = PathMatch.canonical((common.trimmed as NSString).deletingLastPathComponent)
+        for entry in await pullRequests.merged(branch, into: base, in: repository) ?? [] {
+            // Commit do PR que não está aqui dá erro, e não "contém".
+            var contains = entry.headRefOid == commit
+            if !contains { contains = await isAncestor(commit, of: entry.headRefOid, in: path) == true }
+            if contains { return MergedPullRequest(number: entry.number, mergedAt: entry.mergedAt) }
+        }
+        return nil
     }
 
     private struct Head: Equatable { var commit: String; var branch: String? }

@@ -2,7 +2,7 @@
 
 App pessoal de barra de menu para macOS que mostra o que está pesando na máquina por projeto (sessões de agente, Docker e worktrees) e permite encerrar, parar ou apagar com um clique.
 
-Data: 29/12/2026. Protótipo em vídeo: `prototipo/ronda.mp4`.
+Data: 29/12/2026, com a interface redesenhada em 30/12/2026. O protótipo `prototipo/prototipo.html?v=D` vale só para os fluxos ainda não feitos (conversa e folha da worktree).
 
 ## Problema
 
@@ -21,15 +21,16 @@ Hoje descobrir isso exige `ps`, `docker stats` e `git worktree list` em vários 
 | Tema | Decisão |
 |---|---|
 | Escopo da v1 | Sessões de agente, Docker e worktrees, mais fechar tarefa, hibernar sessão e listagem de órfãos |
-| Layout | Agrupado por projeto, com barra de peso por projeto no topo |
-| Marca | Nome Ronda, grafite com verde-menta e âmbar, título monoespaçado, ícone de chave |
+| Layout | Quatro mostradores no topo (memória, CPU, GPU e disco) e lista que o usuário agrupa e ordena como quiser. Escolhido entre cinco direções em 30/12/2026 |
+| Marca | Nome Ronda, grafite com verde-menta e âmbar, números arredondados, ícone de radar |
+| Apps do Mac | Entram na lista e podem ser fechados com o equivalente ao ⌘Q, nunca à força |
 | Worktree com arquivos soltos | Mostra o diff e pede ajuda da IA para levar à main |
 | IA | Conversa contínua: diagnóstico inicial, dúvidas e pedidos em linguagem natural. Pedido vira cartão de ação e cada ação exige clique. Claude primeiro, Codex como fallback |
 | Distribuição | Pessoal, assinatura ad-hoc local, sem Sparkle nem notarização |
 
 ## Fora da v1
 
-Portas em escuta, modelo local do `llama-server`, GPU por processo, notificações, perfis, release pública. Ficam anotados para a v2.
+Portas em escuta, modelo local do `llama-server`, notificações, perfis, release pública. Ficam anotados para a v2.
 
 ## Ideias da análise de produto
 
@@ -59,22 +60,14 @@ Ficam para a v2:
 Swift 6, SwiftPM puro, SwiftUI com `MenuBarExtra`, zero dependências, macOS 15 ou superior, sem sandbox (precisa ler processos e rodar `git` e `docker`).
 
 ```
-Sources/RondaEngine/     biblioteca sem UI
-  Snapshot.swift           modelo: Project, AgentSession, DockerStack, Worktree
-  RondaMonitor.swift       fachada observável: cadência com o popover aberto e fechado
-  Board.swift              o que cada linha mostra, em texto e ordem
-  Staleness.swift          regra de "sem uso" e do ponto do ícone
-  ProcessCollector.swift   processos, memória, cwd, idade
-  DockerCollector.swift    containers e uso por stack
-  WorktreeCollector.swift  worktrees, estado em relação à main, tamanho
-  ProjectGrouper.swift     atribui cada item a um projeto
-  Actions.swift            parar stack, hibernar sessão, apagar worktree, fechar tarefa
-  History.swift            registro local das ações, com dados para retomar
-  PullRequests.swift       estado do PR por branch, via gh
-  Advisor.swift            chamada ao Claude com fallback para o Codex
-Sources/RondaApp/        SwiftUI: PopoverView, HeaderView, ProjectGroupView, ItemRow, OrphansView, Theme, MenuBarIcon
-Sources/ronda-cli/       `ronda snapshot --json`, para validar coletores e alimentar a IA
-Tests/RondaEngineTests/  parsers e agrupamento com fixtures
+Sources/RondaEngine/   biblioteca sem UI
+  modelo e quadro        Snapshot, SnapshotBuilder, RondaMonitor (cadência e estado), Board (o que cada linha mostra)
+  coletores              processos, sessões, Docker, worktrees, PRs, órfãos, apps do Mac, carga da máquina
+  ações                  Actions conduz; StackActions, SessionActions, WorktreeActions e AppActions executam; Batch junta várias
+  apoio                  Shell, Tools, History, Staleness, Format
+Sources/RondaApp/      SwiftUI, só desenha o que o quadro decide
+Sources/ronda-cli/     `ronda-cli snapshot --json`, para conferir os coletores no terminal
+Tests/RondaEngineTests/
 ```
 
 A lógica é testável: parsers de saída de `git` e `docker`, regra de estado da worktree e agrupamento por projeto têm teste unitário com fixtures.
@@ -85,11 +78,20 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 
 - Lista de processos do usuário via `libproc`. Memória pelo `phys_footprint` (`proc_pid_rusage`), que é o número do Monitor de Atividade, e não pelo RSS.
 - Diretório de trabalho de cada processo via `proc_pidinfo` com `PROC_PIDVNODEPATHINFO`.
-- Sessão de agente: processo `claude` ou `codex`. Origem pelo processo pai (terminal ou Orca).
+- Sessão de agente: processo `claude`, `codex` ou `grok`. O app em que ela está aberta vem dos processos pais e, quando o `login` do terminal, que é do sistema, corta essa linha, do pai dele.
 - Para o Claude, o arquivo `sessions/<pid>.json` dentro da pasta de configuração traz ID da sessão, cwd, nome, tipo (`interactive` ou `bg`), estado (`idle`, `busy`, `shell`, `waiting`) e momento da última atualização. O formato não é contrato público: todos os campos são lidos como opcionais, e processo sem arquivo aparece como sessão sem detalhes (hoje são 13 arquivos para 14 processos). As chamadas `claude -p` do próprio Ronda ficam fora da lista. Verificado em 29/12/2026. Há uma pasta de configuração por conta (`CLAUDE_CONFIG_DIR`), e o app lê todas as que estiverem configuradas.
 - MCPs e filhos entram no peso da sessão que os abriu. O mesmo comando aberto por várias sessões aparece como duplicado.
 - Ociosidade: pelo estado e pela última atualização do arquivo da sessão. Para processos sem esse arquivo, sem consumo de CPU entre amostras.
 - Órfão: processo do usuário com mais de 24 h, fora de qualquer sessão, que seja interpretador ou servidor conhecido (`node`, `python`, `bun`, `mysqld`, `llama-server`) ou tenha cwd dentro de um projeto. A v1 só lista, com "manter sempre" para silenciar. Encerrar órfão fica para depois.
+
+### Máquina e apps
+
+- CPU: diferença dos contadores do kernel entre duas leituras. A de cada processo é a fatia da CPU inteira, na mesma escala do mostrador. A primeira leitura não tem valor, e aparece como "sem leitura", nunca como zero.
+- GPU: ocupação que o driver informa pelo IOKit. O macOS não a separa por programa.
+- Disco: espaço livre na conta do Finder, que inclui o que o sistema apaga sozinho. Lido a cada 30 s.
+- Cada processo conta para um dono só. O dono vem de `responsibility_get_pid_responsible_for_pid`, a mesma informação do Monitor de Atividade. Não é API pública: se sumir, vale a relação de pai e filho.
+- O que pertence a sessão ou órfão não entra no peso do app. App fora do Dock só aparece a partir de 100 MB. O que não tem app vai para a linha "Segundo plano", que só soma processos do usuário.
+- A máquina virtual do Docker segura memória além dos containers (medido em 30/12/2026: 15 GB reservados para 6 GB em uso). A diferença ganha linha própria, sem botão.
 
 ### Docker
 
@@ -100,7 +102,7 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 
 ### Worktrees
 
-- Descoberta: repositórios git em `~/Projetos` até três níveis (Padaria e Vitrine ficam em `Pessoal/Lojas/`), depois `git worktree list --porcelain`. Raízes configuráveis.
+- Descoberta: repositórios git em `~/Projetos` até três níveis (Padaria e Vitrine ficam em `Pessoal/Lojas/`), depois `git worktree list --porcelain`.
 - Estado de cada worktree que não é a principal:
 
 | Estado | Regra | Ação |
@@ -108,13 +110,14 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Morta | Teve commits próprios, o conteúdo já está na branch padrão, não há arquivo solto nem processo dentro dela | Apagar |
 | Estado desconhecido | HEAD destacado, rebase ou merge em andamento, worktree bloqueada (`git worktree lock`), submódulos baixados, pasta ausente, leitura do git que falhou, HEAD que mudou durante a leitura, trabalho escondido do `git status` (ver abaixo), repositório sem `origin` ou sem branch padrão detectável | Nenhuma |
 | Concluída com sessão aberta | Igual à morta, mas ainda há sessão ou processo com cwd nela | Encerrar e apagar |
-| Vazia | Nunca recebeu commit, não tem arquivo solto nem processo dentro (com processo, conta como viva) | Apagar |
+| Vazia | Nunca recebeu commit, não tem arquivo solto nem processo dentro (com processo, conta como viva) | Apagar. Nas primeiras 24 h aparece como "criada há pouco": o botão não ganha destaque e ela fica fora dos lotes |
 | Trabalho sem commit | Há arquivos soltos, com ou sem commits anteriores | Revisar |
 | Viva | Tem commits que ainda não estão na branch padrão | Nenhuma |
 
 - "Teve commits próprios" vem de um PR mergeado da branch ou, na falta dele, do reflog. "Vazia" exige que a ponta da branch seja ancestral da branch padrão (`git merge-base --is-ancestor`) e que não exista PR. Sem isso, uma worktree recém-criada pareceria morta, porque o conteúdo dela é igual ao da main.
 - "Conteúdo já está na branch padrão" não pode depender de `git branch --merged`, porque merge com squash não preserva os commits. A regra é: o merge simulado da branch na `origin/<padrão>` (`git merge-tree --write-tree`) termina com código 0 e produz a mesma árvore da `origin/<padrão>`. O código de saída é obrigatório, porque com conflito o comando também imprime uma árvore. Testado em repositório temporário em 29/12/2026: squash dá código 0 e árvore igual.
-- Se a main mexeu nos mesmos trechos depois do squash, o merge simulado dá conflito (código 1, também testado) e a worktree pareceria viva para sempre. Nesse caso vale o segundo sinal: PR mergeado cujo último commit (`headRefOid`) é ancestral ou igual à ponta local da branch, sem commits locais depois dele.
+- Se a main mexeu nos mesmos trechos depois do squash, o merge simulado dá conflito (código 1, também testado) e a worktree pareceria viva para sempre. Nesse caso vale o segundo sinal: PR mergeado na branch padrão, vindo do próprio repositório, cujo último commit (`headRefOid`) contém a ponta local da branch, ou seja, sem commits locais depois dele.
+- Terminal parado no prompt dentro da worktree não conta como uso, mesmo com o inshellisense no meio. Ele não é fechado: a pasta muda de lugar com ele e volta no desfazer.
 - O estado depende de `origin` atualizado. O app roda `git fetch` do repositório ao abrir o popover, no máximo uma vez a cada 10 minutos, e mostra a idade do último fetch quando passar disso.
 - Trabalho escondido do `git status`, encontrado nas revisões da fase 0 e coberto por teste. Qualquer um destes casos torna a worktree desconhecida:
   - arquivo editado com `--skip-worktree` ou `--assume-unchanged`;
@@ -143,7 +146,9 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Parar stack | `docker stop` nos containers do label | Mostra progresso; não remove containers nem volumes; desfazer sobe os mesmos containers |
 | Hibernar sessão | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Ficam de fora o `claude daemon` e outras sessões. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` na mesma pasta e conta. Sessão ocupada, com comando aberto ou sem retomada pede confirmação. A que mantém outra em segundo plano não tem botão |
 | Apagar worktree morta ou vazia | Pasta para a Lixeira e registro retirado do git | Estado recalculado antes e conferido depois de mover; a branch continua existindo; arquivos ignorados pedem confirmação; desfazer restaura da Lixeira |
-| Encerrar projeto | As três acima para o projeto | Pula worktrees vivas, com trabalho sem commit e de estado desconhecido, e lista o que pulou |
+| Fechar app | Pedido de saída igual ao ⌘Q, só em app do Dock | Nunca força. App com sessão de agente dentro pede confirmação. Se ele continuar aberto, nada vai para o histórico. Desfazer abre de novo |
+| Liberar o que está parado | Sessões sem uso há mais de 24 h, stacks no ar há mais de 24 h em projeto sem nenhuma sessão ativa nesse tempo e sem CPU relevante, e worktrees já na main ou vazias há mais de 24 h, de todos os projetos | Mostra a lista antes, e o usuário desmarca o que quiser. O que voltou a ser usado sai da lista antes de rodar. O que tem risco fica de fora, com o motivo |
+| Encerrar projeto | As três primeiras para o projeto | Também mostra a lista e deixa desmarcar. Pula worktrees vivas, com trabalho sem commit e de estado desconhecido, e lista o que pulou |
 
 Toda ação recalcula o estado do item antes de executar, porque o popover pode estar desatualizado.
 
@@ -151,12 +156,12 @@ Toda ação recalcula o estado do item antes de executar, porque o popover pode 
 
 Uma tarefa é uma worktree mais o que está pendurado nela: sessões com cwd dentro dela e stacks cujo caminho de projeto é o dela.
 
-1. Para cada worktree com branch enviada, o app consulta o PR pelo `gh` (com cache e só com o popover aberto).
-2. O cartão "Tarefa concluída" só aparece quando a worktree está no estado "morta" ou "concluída com sessão aberta" e o PR mergeado é de fato desta branch: o `headRefOid` do PR é ancestral ou igual à ponta local. Nome de branch igual não basta, porque nomes são reutilizados.
-3. Um clique hiberna as sessões, para as stacks da worktree e apaga a worktree, nessa ordem, mostrando cada passo.
+1. Para cada worktree com branch enviada, o app consulta o PR pelo `gh` (com cache e só com o popover aberto). O nome de branch que nunca foi enviada não sai da máquina.
+2. O cartão "Tarefa concluída" aparece quando a worktree está no estado "morta" ou "concluída com sessão aberta" e ainda há sessão ou stack pendurada nela. Com PR, mostra o número e há quanto tempo foi mergeado. Sem PR, vale a prova pelo conteúdo ("já na main"). Nome de branch igual não basta, porque nomes são reutilizados.
+3. Antes de tocar em qualquer coisa, a worktree é conferida: hibernar a sessão para depois não poder apagar a pasta seria à toa. Um clique hiberna as sessões, para as stacks da worktree e apaga a worktree, nessa ordem, mostrando cada passo.
 4. Se algum passo falhar, os seguintes não rodam e o cartão mostra onde parou.
 
-Sem `gh` autenticado, o cartão não aparece e o resto do app segue normal.
+Sem `gh` autenticado, só se perde a prova pelo PR. O resto do app segue normal.
 
 Toda ação entra num histórico local (o que foi encerrado, quando, e como retomar). É o que sustenta a confiança para clicar.
 
@@ -172,11 +177,11 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 - Codex: `--sandbox read-only`.
 - O snapshot enviado não leva linha de comando de processos nem variáveis de ambiente, só nome, peso, idade e estado. Os itens vão com ids opacos gerados pelo app.
 - O texto da resposta é mostrado como texto puro, sem links clicáveis.
-- Nada que venha da IA, do git ou de nome de sessão é interpolado em string de shell. Todo comando é executado com lista de argumentos.
+- Nada que venha da IA, do git ou de nome de sessão é interpolado em string de shell. Todo comando é executado com lista de argumentos. A exceção é retomar uma sessão, que digita uma linha no shell do usuário: id, conta e pasta são validados e a pasta vai entre aspas.
 
 ### Conversa
 
-1. O botão "Perguntar à IA" abre a conversa e envia o snapshot em JSON (o mesmo do `ronda snapshot --json`). A primeira resposta é o diagnóstico: análise curta e ações sugeridas.
+1. O botão "Perguntar à IA" abre a conversa e envia o snapshot em JSON, montado só para isso, com ids opacos. Não é o do `ronda-cli snapshot --json`, que leva pid, caminhos e conta. A primeira resposta é o diagnóstico: análise curta e ações sugeridas.
 2. O campo de texto fica disponível o tempo todo. O usuário pode tirar dúvida ("perco a conversa se encerrar?") ou pedir ("fecha os MCPs repetidos").
 3. Cada turno leva um snapshot novo, para a IA não responder sobre um estado que já mudou.
 4. Quando a resposta envolve agir, a IA devolve ações que apontam para identificadores de itens do snapshot e para tipos de ação que o app já conhece. O app mostra cada uma como cartão com botão. Nenhum comando vindo da IA é executado.
@@ -195,17 +200,22 @@ Flags que existem nas versões instaladas em 29/12/2026: no `claude`, `-p`, `--o
 
 ## Interface
 
-Referência visual: `prototipo/ronda.mp4` e `prototipo/prototipo.html?v=D`.
+Conversa e folha da worktree seguem o fluxo de `prototipo/prototipo.html?v=D`, com o visual de agora.
 
 - Ícone na barra de menu com ponto de estado: âmbar quando há mais de 1 GB liberável, verde quando não há. Pressão de memória alta também acende o âmbar. Swap não entra no gatilho: hoje há 5,8 GB de swap com 62% de memória livre, e o alerta ficaria aceso à toa.
 - Sem notificações na v1. O app só fala quando é aberto.
-- Cabeçalho: memória em uso em destaque, pressão do sistema, selo com o total liberável e barra segmentada por projeto.
-- Corpo: um grupo por projeto, ordenado por peso. Cada linha tem ícone do tipo (sessão, stack, worktree, bot), título, estado com ponto colorido, peso com microbarra proporcional e uma ação.
-- Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em contorno. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido, com o botão visível só ao passar o mouse. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
-- Pergunta, andamento e retorno aparecem na própria linha, nunca em alerta. A linha vira confirmação com o que foi liberado e um link para desfazer (subir a stack de novo, retomar a sessão, restaurar a worktree), e some depois de alguns segundos. O histórico, no rodapé (⌘Y), mantém o desfazer.
+- Topo: quatro mostradores com a porcentagem no centro. A cor vai do verde (até 55%) ao âmbar (78%) e ao coral (92%), sem degrau. Pressão de memória acusada pelo macOS sobe a cor mesmo com porcentagem baixa. Passar o mouse, ou clicar, abre a explicação: o que a medida é, no que afeta, os últimos 15 minutos e quem mais usa.
+- "Dá para liberar até": o total do que está parado sem risco, com "Rever". Some quando não há nada. O "até" é porque o peso inclui memória comprimida ou em disco, e porque o Docker pode segurar a parte dele.
+- "Tarefa concluída" aparece em qualquer agrupamento. "Encerrar projeto" só na vista por projeto.
+- Lista: agrupada por projeto, provider (Claude, Codex, Grok, Docker, worktrees e máquina), tipo, ou sem grupo, e ordenada por memória, CPU, disco ou tempo parado. A escolha fica guardada. Por projeto, a máquina vem por último, porque o que dá para encerrar está nos projetos. Dela aparecem os 5 maiores. Nos outros agrupamentos aparecem os 8 maiores, ou 40 sem grupo, e o resto recolhe.
+- Todo grupo abre e fecha pelo título, e a escolha fica guardada. Recolhido, mostra o peso e um ponto âmbar se algo pede atenção.
+- Cada linha tem ícone do tipo na cor do provider, título, estado com ponto colorido, valor da medida escolhida com barra proporcional e uma ação.
+- "MCPs repetidos" fica recolhido e só informa: cada sessão abre a própria cópia, e encerrar uma tiraria a ferramenta da sessão que a usa.
+- Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em contorno. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido, com o botão visível só ao passar o mouse. Em apps o botão fica sempre visível. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
+- Pergunta, andamento e retorno aparecem na própria linha, nunca em alerta. A linha vira confirmação com o que foi liberado e um link para desfazer (subir a stack de novo, retomar a sessão, restaurar a worktree), e some depois de alguns segundos. O histórico, no topo (⌘Y), mantém o desfazer.
 - Folha da worktree: caminho de volta, branch, selo de estado, arquivos separados em alterados e novos, e uma única linha de ações: "Levar para a main com IA" como principal, abrir no terminal e descartar como ícones com tooltip.
 - Conversa: fluxo único de mensagens, com cartões de ação dentro da conversa, sugestões de pergunta em um toque e campo de texto sempre visível. O rodapé do popover é o próprio campo de pergunta, com atalho ⌘K.
-- Tema fixo escuro, cores só via `Theme`. Tipografia do sistema, com monoespaçada para números, pesos e nomes de branch.
+- Tema fixo escuro, cores só via `Theme`. Tipografia do sistema, com a versão arredondada em títulos e números. Cantos bem arredondados, botões em pílula e ícones em círculo.
 
 ## Custo do próprio app
 

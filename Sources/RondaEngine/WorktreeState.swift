@@ -18,11 +18,6 @@ public enum WorktreeState: String, Codable, Sendable, CaseIterable {
 
 /// O que foi lido da worktree. `nil` significa que a leitura falhou.
 struct WorktreeFacts: Sendable, Equatable {
-    struct MergedPullRequest: Sendable, Equatable {
-        /// A ponta local está contida no último commit do PR, ou seja, não há commit local depois dele.
-        var containsLocalHead: Bool
-    }
-
     var head: String?
     var branch: String?
     var missing = false
@@ -38,6 +33,7 @@ struct WorktreeFacts: Sendable, Equatable {
     var headIsAncestorOfBase: Bool?
     var contentIsInBase: Bool?
     var hasOwnCommits = false
+    /// Só o PR que contém a ponta local, ou seja, sem commit local depois dele.
     var mergedPullRequest: MergedPullRequest?
     var processesInside = 0
 }
@@ -55,7 +51,7 @@ enum WorktreeClassifier {
         guard facts.baseBranch != nil else { return (.unknown, "sem origin ou sem branch padrão") }
         guard let ancestor = facts.headIsAncestorOfBase else { return (.unknown, "não foi possível comparar com a branch padrão") }
 
-        let mergedByPR = facts.mergedPullRequest?.containsLocalHead == true
+        let mergedByPR = facts.mergedPullRequest != nil
         let inUse = facts.processesInside > 0
         if ancestor && !facts.hasOwnCommits && !mergedByPR {
             return inUse ? (.alive, "sem commits, com processo aberto") : (.empty, nil)

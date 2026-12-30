@@ -71,7 +71,7 @@ struct SessionActions: Sendable {
 
     func resume(_ ticket: SessionTicket) async throws {
         guard let command = Self.resumeCommand(ticket) else { throw ActionError("dados da sessão inválidos") }
-        guard FileManager.default.fileExists(atPath: ticket.cwd) else { throw ActionError("a pasta da sessão não existe mais") }
+        guard FileManager.default.fileExists(atPath: ticket.cwd) else { throw ActionError("a pasta da sessão não está no lugar. Se era de uma worktree, restaure ela primeiro") }
         guard !sessions(ProcessCollector.collect()).contains(where: { $0.sessionId == ticket.sessionId }) else { throw ActionError("a conversa já está aberta") }
         let script = scripts.appendingPathComponent(ticket.sessionId + ".command")
         defer { try? FileManager.default.removeItem(at: script) }

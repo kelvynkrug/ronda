@@ -2,7 +2,7 @@
 
 Acompanha `docs/spec-v1.md`. Cada fase termina com algo que roda e pode ser conferido na máquina real. Nenhuma fase depende de decisão em aberto.
 
-Molde: um app anterior. Reaproveitar de lá o `scripts/build-app.sh`, o `packaging/Info.plist`, os entitlements e o padrão `Theme` e `MenuBarIcon`, adaptando nomes. Não copiar Sparkle nem `release.sh`.
+Molde: um app anterior. Reaproveitar de lá o `scripts/build-app.sh`, o `packaging/Info.plist` e o padrão `Theme` e `MenuBarIcon`, adaptando nomes. Não copiar Sparkle nem `release.sh`.
 
 Regras de trabalho: Swift 6 com concorrência estrita, zero dependências, PT-BR em UI e mensagens, cores só via `Theme`, sem commit sem pedido.
 
@@ -70,7 +70,7 @@ Regras comuns:
 - O registro entra no histórico antes de executar, com os dados para desfazer, e depois muda para feito, falhou ou desfeito. Se o app cair no meio, o registro fica.
 - Uma ação por item de cada vez. As ações e o retorno vivem no monitor, porque a janela do popover é desmontada ao fechar.
 - As ações usam um `Shell` próprio, para não ocupar a fila das leituras da tela.
-- A confirmação vale para a pergunta que estava na tela. Se o aviso mudou, pergunta de novo. A pergunta sai sozinha em 60 s ou ao fechar o popover.
+- A confirmação vale para a pergunta que estava na tela. Se o aviso mudou, pergunta de novo. A pergunta sai sozinha em 60 s (180 s nos lotes, que têm lista para ler) ou ao fechar o popover.
 - Desfazer relê a ação no histórico, recusa a que ainda está em curso e roda uma vez só, mesmo que o botão apareça em dois lugares.
 - A linha em ação não sai do lugar nem some do quadro até o retorno acabar.
 
@@ -124,14 +124,31 @@ Verificado em 30/12/2026, com um app assinado localmente e sem permissão especi
 | # | Tarefa | Arquivos | Pronto quando |
 |---|---|---|---|
 | 3.1 | Estado do PR por branch via `gh pr list --head`, com `headRefOid`, e cache de 5 minutos. Entra como fato no classificador de 0.7c | `PullRequests.swift` | Teste com fixture de JSON do `gh`; sem `gh`, devolve "desconhecido"; PR de branch homônima antiga é rejeitado |
-| 3.2 | Montagem da tarefa: worktree, sessões dentro dela e stacks do caminho dela | `TaskBundle.swift` | Teste de agrupamento |
-| 3.3 | Cartão "Tarefa concluída", só para worktree morta ou concluída com sessão aberta, com execução em ordem e parada no primeiro erro | `CloseTaskAction.swift`, `TaskCardView.swift` | PR de teste mergeado gera o cartão; um clique limpa tudo; commit local depois do merge impede o cartão |
-| 3.5 | Encerrar projeto: as ações da fase 2 em lote, pulando o que não é seguro e listando o que pulou | `CloseProjectAction.swift` | Projeto de teste com um item de cada estado |
-| 3.4 | Estado "concluída com sessão aberta" na interface | `ItemRow.swift` | Worktree mergeada com sessão aparece com "Encerrar e apagar" |
+| 3.2 | Montagem da tarefa: worktree, sessões dentro dela e stacks do caminho dela | `Batch.swift` | Teste de agrupamento |
+| 3.3 | Cartão "Tarefa concluída", só para worktree morta ou concluída com sessão aberta, com execução em ordem e parada no primeiro erro | `Batch.swift`, `BatchCard.swift` | PR de teste mergeado gera o cartão; um clique limpa tudo; commit local depois do merge impede o cartão |
+| 3.5 | Encerrar projeto: as ações da fase 2 em lote, pulando o que não é seguro e listando o que pulou | `Batch.swift` | Projeto de teste com um item de cada estado |
+| 3.4 | Estado "concluída com sessão aberta" na interface | `Board.swift` | Worktree mergeada com sessão aparece no cartão da tarefa, que faz as duas coisas |
 
-Pausa de uso real: depois da fase 3, usar o app por alguns dias e medir a métrica da spec (itens vencidos no fim do dia) antes de seguir.
+## Fase 3b: novo visual, pedido em 30/12/2026
+
+| # | Tarefa | Arquivos | Pronto quando |
+|---|---|---|---|
+| 3b.1 | Carga da máquina: CPU, GPU e disco, e a fatia de CPU de cada item | `MachineLoad.swift` | Teste da conta entre leituras; leitura que falta não vira zero |
+| 3b.2 | Apps do Mac com dono único por processo, e fechar pelo equivalente ao ⌘Q | `AppCollector.swift`, `AppActions.swift` | Teste: aba do navegador conta para o navegador; app que não sai continua aberto e não vai para o histórico |
+| 3b.3 | Agrupar por projeto, provider, tipo ou nada, e ordenar por memória, CPU, disco ou tempo parado | `Arrangement.swift`, `Board.swift` | Teste de cada vista; a escolha sobrevive a reabrir o app |
+| 3b.4 | Mostradores com explicação e tendência | `Meter.swift`, `GaugesView.swift` | Captura confere com a direção escolhida |
+| 3b.5 | "Dá para liberar", com lista e itens desmarcáveis | `Batch.swift`, `HeaderView.swift` | Teste: nada roda antes de confirmar e o desmarcado fica de fora |
+| 3b.6 | Ícone de radar na barra de menu e no app | `MenuBarIcon.swift`, `generate-icon.swift` | Legível em barra clara e escura |
+
+A pausa de uso real prevista aqui foi dispensada em 30/12/2026. A métrica da spec continua sendo medida.
 
 ## Fase 4: conversa com a IA
+
+Antes de começar, por causa do que a fase 3b mostrou:
+
+- catálogo de ações por item, independente do agrupamento da tela;
+- uma entrada só no monitor para agir por id, que faça a pergunta quando houver risco. A IA nunca chama o motor direto, inclusive para worktree com arquivos fora do git;
+- ids opacos por snapshot, porque os de hoje levam pid e caminho.
 
 | # | Tarefa | Arquivos | Pronto quando |
 |---|---|---|---|

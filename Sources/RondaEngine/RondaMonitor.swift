@@ -11,6 +11,13 @@ public final class RondaMonitor {
     /// Da mais nova para a mais antiga. `nil` quando o arquivo não pôde ser lido.
     public private(set) var history: [HistoryEntry]? = []
 
+    /// Leituras dos últimos minutos de cada mostrador, para a dica mostrar a tendência.
+    public private(set) var trends: [Meter.Kind: [Reading]] = [:]
+    /// Agrupamento e ordem da lista. A escolha fica guardada.
+    public private(set) var arrangement: Arrangement
+
+    public struct Reading: Sendable, Equatable { public var at: Date; public var percent: Double }
+
     public enum Activity: Sendable, Equatable {
         case confirming(String)
         case running(String)
@@ -26,6 +33,8 @@ public final class RondaMonitor {
     @ObservationIgnored private let actions: Actions
     /// O item e a pergunta que estão na tela. A confirmação vale para eles, e não para o que o item virou depois.
     @ObservationIgnored private var questions: [String: (target: ActionTarget, text: String)] = [:]
+    /// Lotes em confirmação, em andamento ou recém-terminados. A tela os recebe pelo quadro.
+    @ObservationIgnored private var batches: [String: Batch] = [:]
     @ObservationIgnored private var dismissals: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var scan: WorktreeScan?
     @ObservationIgnored private var inventory: DockerCollector.Inventory?
@@ -39,11 +48,37 @@ public final class RondaMonitor {
     private static let keptKey = "orfaosMantidos"
     private var kept: Set<String> { Set(defaults.stringArray(forKey: Self.keptKey) ?? []) }
 
+    private static let sectionsKey = "secoesAbertas"
+    /// Escolha do usuário por seção. Sem escolha, abre a que tem algo pendente.
+    private var sections: [String: Bool]
+
+    public func isExpanded(_ id: String, default open: Bool) -> Bool { sections[id] ?? open }
+
+    public func setExpanded(_ id: String, _ open: Bool) {
+        sections[id] = open
+        defaults.set(sections, forKey: Self.sectionsKey)
+    }
+
+    private static let groupingKey = "agrupar", orderKey = "ordenar"
+    static let trendWindow: TimeInterval = 15 * 60
+
+    public func arrange(by grouping: Arrangement.Grouping? = nil, order: Arrangement.Order? = nil) {
+        arrangement = Arrangement(grouping: grouping ?? arrangement.grouping, order: order ?? arrangement.order)
+        defaults.set(arrangement.grouping.rawValue, forKey: Self.groupingKey)
+        defaults.set(arrangement.order.rawValue, forKey: Self.orderKey)
+        redraw(keepingOrder: false)
+    }
+
     public init(builder: SnapshotBuilder = SnapshotBuilder(), defaults: UserDefaults = .standard, history: History = History()) {
         self.builder = builder
         // Fila própria: parar 12 containers não pode segurar as leituras da tela.
-        actions = Actions(shell: Shell(tools: builder.shell.tools), history: history)
+        actions = Actions(shell: Shell(tools: builder.shell.tools), history: history, pullRequests: builder.pullRequests)
         self.defaults = defaults
+        arrangement = Arrangement(
+            grouping: defaults.string(forKey: Self.groupingKey).flatMap(Arrangement.Grouping.init) ?? .project,
+            order: defaults.string(forKey: Self.orderKey).flatMap(Arrangement.Order.init) ?? .memory
+        )
+        sections = defaults.dictionary(forKey: Self.sectionsKey) as? [String: Bool] ?? [:]
     }
 
     /// Primeira volta, para o ícone já nascer com o estado certo.
@@ -59,21 +94,26 @@ public final class RondaMonitor {
     public func setOpen(_ open: Bool) {
         guard open != isOpen else { return }
         isOpen = open
-        if !open { questions.keys.forEach(dismiss) }
+        if !open { (questions.keys + batches.values.filter { $0.phase == .confirming }.map(\.id)).forEach(dismiss) }
         // Ao abrir, a ordem volta a ser por peso; depois disso as linhas ficam no lugar.
-        if open, let snapshot { board = Board(snapshot, keeping: kept, holding: Set(activities.keys), previous: activities.isEmpty ? nil : board) }
+        if open { redraw(keepingOrder: !(activities.isEmpty && batches.isEmpty)) }
         run(open: open)
     }
 
     public func refresh() {
-        Task { await scanWorktrees(); await sample() }
+        Task {
+            await scanWorktrees()
+            await sample()
+            // Pedido do usuário: a lista volta a ficar na ordem do que pesa agora.
+            redraw(keepingOrder: !(activities.isEmpty && batches.isEmpty))
+        }
     }
 
     public func setKept(_ row: Board.Row, _ keep: Bool) {
         var keys = kept
         if keep { keys.insert(Board.keepKey(of: row)) } else { keys.remove(Board.keepKey(of: row)) }
         defaults.set(keys.sorted(), forKey: Self.keptKey)
-        if let snapshot { board = Board(snapshot, keeping: keys, holding: Set(activities.keys), previous: board) }
+        redraw()
     }
 
     private func run(open: Bool) {
@@ -95,8 +135,14 @@ public final class RondaMonitor {
 
     /// Troca o retrato atual, também usado pelos testes.
     func present(_ fresh: Snapshot) {
+        // Sem CPU medida a primeira ordem não vale nada, então a lista pode se arrumar uma vez.
+        let wasBlind = arrangement.order == .cpu && snapshot?.load.cpuPercent == nil
         snapshot = fresh
-        redraw()
+        redraw(keepingOrder: !wasBlind)
+        for gauge in board?.gauges ?? [] {
+            guard let percent = gauge.percent else { continue }
+            trends[gauge.kind] = (trends[gauge.kind] ?? []).filter { fresh.generatedAt.timeIntervalSince($0.at) < Self.trendWindow } + [Reading(at: fresh.generatedAt, percent: percent)]
+        }
     }
 
     private func sample() async {
@@ -109,9 +155,9 @@ public final class RondaMonitor {
         present(fresh)
     }
 
-    private func redraw() {
+    private func redraw(keepingOrder: Bool = true) {
         guard let snapshot else { return }
-        board = Board(snapshot, keeping: kept, holding: Set(activities.keys), previous: board)
+        board = Board(snapshot, arrangement: arrangement, keeping: kept, holding: Set(activities.keys), batches: batches, previous: keepingOrder ? board : nil)
     }
 
     // MARK: ações
@@ -135,10 +181,85 @@ public final class RondaMonitor {
     }
 
     public func dismiss(_ id: String) {
-        guard activities[id]?.isBusy != true else { return }
+        guard activities[id]?.isBusy != true, batches[id]?.phase != .running else { return }
         dismissals.removeValue(forKey: id)?.cancel()
         activities[id] = nil
         questions[id] = nil
+        batches[id] = nil
+        redraw()
+    }
+
+    /// Clique no cartão de tarefa ou em "Encerrar projeto". Recebe o lote como estava na tela, e é ele que roda.
+    /// Encerrar projeto e liberar sempre perguntam, porque a lista do que entra só aparece depois do clique.
+    public func start(_ batch: Batch) {
+        guard batches[batch.id] == nil else { return }
+        var batch = batch
+        if batch.canChoose || batch.hasRisk {
+            batch.phase = .confirming
+            show(batch)
+            dismissLater(batch.id, after: 180)
+        } else {
+            run(batch)
+        }
+    }
+
+    public func confirm(_ batch: Batch) {
+        guard var asked = batches[batch.id], asked.phase == .confirming, !asked.included.isEmpty else { return }
+        if asked.kind == .sweep {
+            // A lista ficou parada na tela. O que voltou a ser usado sai dela, e o usuário confere de novo.
+            let current = Set(snapshot?.sweep?.steps.map(\.id) ?? []), back = Set(asked.included.map(\.id)).subtracting(current)
+            if !back.isEmpty {
+                asked.leave(back, "não está mais parado")
+                if asked.steps.isEmpty { asked.phase = .failed("Nada foi feito: o que estava na lista não está mais parado") }
+                show(asked)
+                return dismissLater(asked.id, after: 180)
+            }
+        }
+        run(asked)
+    }
+
+    /// Marca ou desmarca um item na conferência.
+    public func toggle(_ step: Batch.Step, in batch: Batch) {
+        guard var asked = batches[batch.id], asked.phase == .confirming, asked.canChoose else { return }
+        asked.toggle(step.id)
+        show(asked)
+        dismissLater(asked.id, after: 180)
+    }
+
+    private func run(_ batch: Batch) {
+        dismissals.removeValue(forKey: batch.id)?.cancel()
+        var batch = batch
+        batch.steps = batch.included
+        let taken = Set(batch.steps.map(\.id).filter(isBusy))
+        if !taken.isEmpty {
+            // Na tarefa um passo depende do outro, então ela espera inteira.
+            batch.leave(batch.canChoose ? taken : Set(batch.steps.map(\.id)), "já está em andamento")
+            // A lista mudou, então o usuário confere de novo.
+            batch.phase = batch.steps.isEmpty ? .failed("Nada foi feito: já há uma ação em andamento nesses itens") : .confirming
+            show(batch)
+            return dismissLater(batch.id, after: batch.steps.isEmpty ? 12 : 180)
+        }
+        // Já marcado aqui, para um segundo clique não começar outro.
+        var running = batch
+        running.phase = .running
+        show(running)
+        Task { [batch] in
+            let end = await actions.run(batch) { await self.show($0) }
+            show(end)
+            // Com falha o cartão fica até o usuário ler.
+            if case .done = end.phase { dismissLater(end.id, after: 12) }
+            await readDocker()
+            await reload(nil)
+        }
+    }
+
+    /// O item já está numa ação própria ou num lote em andamento.
+    private func isBusy(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) }
+
+    private func isInRunningBatch(_ id: String) -> Bool { batches.values.contains { $0.phase == .running && $0.covered.contains(id) } }
+
+    private func show(_ batch: Batch) {
+        batches[batch.id] = batch
         redraw()
     }
 
@@ -162,6 +283,7 @@ public final class RondaMonitor {
 
     private func perform(_ target: ActionTarget, accepted: String?, on id: String) {
         guard activities[id]?.isBusy != true else { return }
+        guard !isInRunningBatch(id) else { return finish(.failed("já está em andamento"), on: id) }
         show(.running("Conferindo"), on: id)
         Task {
             do {
@@ -187,6 +309,11 @@ public final class RondaMonitor {
     /// O retorno sai sozinho depois de um tempo. O histórico continua permitindo desfazer.
     private func finish(_ activity: Activity, on id: String, after seconds: Double = 12) {
         show(activity, on: id)
+        dismissLater(id, after: seconds)
+    }
+
+    private func dismissLater(_ id: String, after seconds: Double) {
+        dismissals.removeValue(forKey: id)?.cancel()
         dismissals[id] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled { self?.dismiss(id) }
@@ -197,7 +324,7 @@ public final class RondaMonitor {
         await readHistory()
         switch changed {
         case .startStack: await readDocker()
-        case .resumeSession, .some(.none): break
+        case .resumeSession, .openApp, .some(.none): break
         case .restoreWorktree, nil: await scanWorktrees()
         }
         await sample()

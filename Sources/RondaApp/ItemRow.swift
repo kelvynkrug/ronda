@@ -3,31 +3,32 @@ import SwiftUI
 
 struct ItemRow<Accessory: View>: View {
     let row: Board.Row
+    var tint = Theme.mudo
+    /// Texto da coluna de valor, conforme a ordem escolhida. Sem valor, a medida não se aplica ao item.
+    var value: String?
+    var share = 0.0
     @ViewBuilder var accessory: (_ hovering: Bool) -> Accessory
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 9) {
-            RowIcon(name: row.icon)
+        HStack(spacing: 10) {
+            RowIcon(name: row.kind.icon, color: Theme.provider(row.provider))
             VStack(alignment: .leading, spacing: 1) {
-                Text(row.title)
-                    .font(row.kind == .worktree ? Theme.mono(12.5, .semibold) : .system(size: 13, weight: .semibold))
-                    .truncationMode(.middle)
+                Text(row.title).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
                 HStack(spacing: 6) {
                     Circle().fill(color).frame(width: 6, height: 6)
                     Text(row.detail).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
                 }
             }
             .lineLimit(1)
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
+            // O botão fica entre o texto e o valor: os valores alinham na borda, e a linha sem botão mostra mais texto.
+            accessory(hovering).fixedSize()
             weight
-            // A coluna existe em toda linha, para os pesos ficarem alinhados.
-            Color.clear.frame(width: 72, height: 24).overlay(alignment: .trailing) { accessory(hovering) }
         }
         .padding(.horizontal, 8)
-        .frame(height: 38)
-        .background(hovering ? Theme.elevado.opacity(0.5) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        .opacity(row.tone == .quiet ? 0.78 : 1)
+        .frame(height: 44)
+        .background(hovering ? Theme.cartao : .clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onHover { hovering = $0 }
         .help([row.title, row.detail, row.help].compactMap(\.self).joined(separator: "\n"))
         .accessibilityElement(children: .contain)
@@ -35,17 +36,17 @@ struct ItemRow<Accessory: View>: View {
 
     private var weight: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Text(row.bytes.map(Format.size) ?? "…").font(Theme.mono(12))
-            // Raiz quadrada: com escala linear, uma stack de 4 GB apagaria todas as outras barras.
+            Text(value ?? "").font(Theme.rounded(12.5)).monospacedDigit()
             ZStack(alignment: .trailing) {
                 Capsule().fill(Theme.elevado)
-                Capsule().fill(Theme.mudo).frame(width: 58 * min(1, sqrt(Double(row.bytes ?? 0) / 4_700_000_000)))
+                Capsule().fill(tint).frame(width: max(3, 56 * share))
             }
-            .frame(width: 58, height: 2)
+            .frame(width: 56, height: 4)
         }
-        .frame(width: 62, alignment: .trailing)
+        .frame(width: 58, alignment: .trailing)
+        .opacity(value == nil ? 0 : 1)
         .accessibilityElement()
-        .accessibilityLabel((row.bytes.map(Format.size) ?? "tamanho ainda não medido") + (row.isDisk ? " em disco" : " de memória"))
+        .accessibilityLabel(value.map { $0 == "…" ? "ainda não medido" : $0 + (row.isDisk ? " em disco" : "") } ?? "não se aplica")
     }
 
     private var color: Color {
@@ -58,32 +59,30 @@ struct ItemRow<Accessory: View>: View {
     }
 }
 
-extension ItemRow where Accessory == Color {
-    init(row: Board.Row) { self.init(row: row) { _ in Color.clear } }
-}
-
 struct RowIcon: View {
     let name: String
     var color = Theme.mudo
 
     var body: some View {
         Image(systemName: name)
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
             .foregroundStyle(color)
-            .frame(width: 22, height: 22)
-            .background(Theme.elevado, in: RoundedRectangle(cornerRadius: 6))
+            .frame(width: 30, height: 30)
+            .background(color.opacity(0.17), in: Circle())
             .accessibilityHidden(true)
     }
 }
 
-extension Board.Row {
+extension Board.Row.Kind {
     var icon: String {
-        switch kind {
+        switch self {
         case .session: "terminal"
         case .stack: "shippingbox"
         case .worktree: "arrow.triangle.branch"
+        case .app: "macwindow"
         case .repeated: "square.on.square"
         case .orphan: "gearshape"
+        case .background: "gearshape.2"
         }
     }
 }

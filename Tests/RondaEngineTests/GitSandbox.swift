@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 @testable import RondaEngine
 
 /// Repositório descartável com `origin`, pasta principal e uma worktree ligada, tudo em diretório temporário.
@@ -71,4 +72,9 @@ final class GitSandbox: Sendable {
     func state(of stale: WorktreeEntry? = nil, processesInside: Int = 0) async throws -> WorktreeState {
         WorktreeClassifier.classify(try await facts(of: stale, processesInside: processesInside)).state
     }
+}
+
+/// Preferências numa pasta temporária: com um nome simples, cada teste deixaria um arquivo em `~/Library/Preferences`.
+func testDefaults() throws -> UserDefaults {
+    try #require(UserDefaults(suiteName: FileManager.default.temporaryDirectory.appendingPathComponent("ronda-teste-" + UUID().uuidString).path))
 }

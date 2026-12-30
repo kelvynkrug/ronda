@@ -6,140 +6,94 @@ struct PopoverView: View {
     var maxBodyHeight = Self.availableHeight
     var startsExpanded = false
     @State var showsHistory = false
+    var shownGauge: Meter.Kind?
     @State private var contentHeight: CGFloat = 0
     @State private var hasMoreBelow = false
 
-    /// Deixa espaço para o cabeçalho, o rodapé e a barra de menu.
-    private static var availableHeight: CGFloat { max(260, min(560, (NSScreen.main?.visibleFrame.height ?? 800) - 230)) }
+    /// Deixa espaço para o topo e a barra de menu.
+    private static var availableHeight: CGFloat { max(280, min(600, (NSScreen.main?.visibleFrame.height ?? 800) - 220)) }
+    /// A dica dos mostradores abre por cima da lista e precisa caber na janela.
+    private static let minimumHeight: CGFloat = 230
 
     var body: some View {
         VStack(spacing: 0) {
             if let board = monitor.board {
-                if showsHistory { HistoryHeader { showsHistory = false } } else { HeaderView(board: board) }
-                separator
+                if showsHistory {
+                    HistoryHeader { showsHistory = false }
+                } else {
+                    HeaderView(monitor: monitor, board: board, showsHistory: $showsHistory)
+                    GaugesView(gauges: board.gauges, trends: monitor.trends, shown: shownGauge).padding(.bottom, 6).zIndex(1)
+                }
                 ScrollView {
                     Group { if showsHistory { HistoryView(monitor: monitor) } else { content(board) } }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
-                .frame(height: min(contentHeight, maxBodyHeight))
+                .frame(height: max(Self.minimumHeight, min(contentHeight, maxBodyHeight)))
                 .scrollBounceBehavior(.basedOnSize)
                 // A barra fixa do sistema tiraria os pesos do alinhamento; o esmaecido avisa que há mais.
                 .scrollIndicators(.never)
-                .overlay(alignment: .bottom) {
-                    if hasMoreBelow {
-                        LinearGradient(colors: [Theme.fundo.opacity(0), Theme.fundo], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 28)
-                            .allowsHitTesting(false)
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .black.opacity(hasMoreBelow ? 0 : 1)], startPoint: .top, endPoint: .bottom).frame(height: 30)
                     }
                 }
                 .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 4 } action: { hasMoreBelow = $1 }
-                separator
-                FooterView(monitor: monitor, board: board, showsHistory: $showsHistory)
             } else {
                 loading
             }
         }
-        .frame(width: 420)
+        .frame(width: Theme.largura)
         .foregroundStyle(Theme.texto)
-        .background(Theme.fundo)
+        .background(LinearGradient(colors: [Theme.topo, Theme.fundo], startPoint: .top, endPoint: .init(x: 0.5, y: 0.45)))
         .preferredColorScheme(.dark)
     }
 
-    private var separator: some View { Theme.linha.frame(height: 1) }
-
     private func content(_ board: Board) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(board.groups) { ProjectGroupView(monitor: monitor, group: $0, isExpanded: startsExpanded) }
-            if !board.repeated.isEmpty {
-                SectionHeader(title: "Repetidos entre sessões").foregroundStyle(Theme.mudo)
-                ForEach(board.repeated) { ItemRow(row: $0) }
+            if let sweep = board.sweep {
+                Group { if sweep.isActive { BatchCard(monitor: monitor, batch: sweep) } else { SweepCard(monitor: monitor, sweep: sweep) } }.padding(.bottom, 8)
             }
+            ArrangementBar(monitor: monitor).padding(.bottom, 6)
+            ForEach(board.cards) { BatchCard(monitor: monitor, batch: $0) }
+            ForEach(board.groups) { GroupView(monitor: monitor, board: board, group: $0, startsExpanded: startsExpanded) }
+            if !board.repeated.isEmpty { repeated(board.repeated) }
             OrphansView(monitor: monitor, orphans: board.orphans, kept: board.kept)
         }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 10)
+        .padding(EdgeInsets(top: 2, leading: 12, bottom: 12, trailing: 12))
+    }
+
+    @ViewBuilder private func repeated(_ rows: [Board.Row]) -> some View {
+        let isOpen = startsExpanded || monitor.isExpanded("repetidos", default: false), peak = Double(rows.compactMap(\.bytes).max() ?? 1)
+        SectionHeader(title: "MCPs repetidos", weight: Format.size(rows.reduce(0) { $0 + ($1.bytes ?? 0) }), isExpanded: isOpen) {
+            monitor.setExpanded("repetidos", !isOpen)
+        }
+        if isOpen {
+            Text("Cada sessão abre a própria cópia, e o peso já está somado nela. Para liberar, hiberne sessões.")
+                .font(.system(size: 11.5)).foregroundStyle(Theme.mudo).padding(.horizontal, 10).padding(.bottom, 6)
+            Card { ForEach(rows) { ItemRow(row: $0, value: $0.value(.memory), share: (Double($0.bytes ?? 0) / max(peak, 1)).squareRoot()) { _ in EmptyView() } } }
+        }
     }
 
     private var loading: some View {
         VStack(spacing: 10) {
-            KeyShape().stroke(Theme.menta, style: StrokeStyle(lineWidth: 2.4, lineCap: .round)).frame(width: 30, height: 30)
-            Text("Dando a primeira volta").font(.system(size: 13, weight: .semibold))
+            SpinningRadar()
+            Text("Dando a primeira volta").font(Theme.rounded(14))
             Text("Lendo processos, containers e worktrees.").font(.system(size: 12)).foregroundStyle(Theme.mudo)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 44)
+        .padding(.vertical, 52)
     }
 }
 
-private struct HistoryHeader: View {
-    let back: () -> Void
+private struct SpinningRadar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isTurning = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 12, weight: .bold)).frame(width: 24, height: 24).contentShape(.rect) }
-                .buttonStyle(QuietButtonStyle())
-                .keyboardShortcut(.cancelAction)
-                .help("Voltar (Esc)")
-                .accessibilityLabel("Voltar")
-            Text("Histórico").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-    }
-}
-
-private struct FooterView: View {
-    let monitor: RondaMonitor
-    let board: Board
-    @Binding var showsHistory: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            if !board.warnings.isEmpty {
-                Label(Format.count(board.warnings.count, "aviso", "avisos"), systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Theme.mudo)
-                    .help(board.warnings.joined(separator: "\n"))
-            }
-            Text(status).foregroundStyle(Theme.mudo).lineLimit(1)
-            Spacer(minLength: 0)
-            Button { showsHistory.toggle() } label: { Text("Histórico").frame(height: 24).contentShape(.rect) }
-                .keyboardShortcut("y")
-                .help("O que a Ronda já fez, com como desfazer (⌘Y)")
-            Button { monitor.refresh() } label: { Image(systemName: "arrow.clockwise").frame(width: 24, height: 24).contentShape(.rect) }
-                .disabled(monitor.isScanning)
-                .keyboardShortcut("r")
-                .help("Varrer de novo (⌘R)")
-                .accessibilityLabel("Varrer de novo")
-            Button { NSApp.terminate(nil) } label: { Text("Sair").frame(height: 24).contentShape(.rect) }
-                .keyboardShortcut("q")
-                .help("Sair da Ronda (⌘Q)")
-        }
-        .buttonStyle(QuietButtonStyle())
-        .font(.system(size: 11.5))
-        .padding(.leading, 16)
-        .padding(.trailing, 14)
-        .padding(.vertical, 6)
-    }
-
-    private var status: String {
-        if monitor.isScanning { return "varrendo worktrees…" }
-        return switch board.remote {
-        case .unconfirmed: "main remota sem leitura confirmada"
-        case .read(let date) where Date().timeIntervalSince(date) > 600: "main remota lida há \(Format.elapsed(from: date, to: Date()))"
-        case .none, .read: "atualizado agora"
-        }
-    }
-}
-
-struct QuietButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var hovering = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(hovering || configuration.isPressed ? Theme.texto : Theme.mudo)
-            .opacity(isEnabled ? 1 : 0.4)
-            .onHover { hovering = $0 }
+        RadarMark(size: 38)
+            .rotationEffect(.degrees(isTurning ? 360 : 0))
+            .animation(reduceMotion ? nil : .linear(duration: 2.4).repeatForever(autoreverses: false), value: isTurning)
+            .onAppear { isTurning = !reduceMotion }
     }
 }

@@ -40,7 +40,7 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
             worktrees: [worktree(.dead), worktree(.alive), worktree(.uncommitted, loose: 2), worktree(.uncommitted, inside: 4, loose: 1), worktree(.unknown)]
         )]))
         #expect(board.groups[0].rows.map(\.tone) == [.live, .attention, .safe, .attention])
-        #expect(board.groups[0].quietSummary == "2 sessões e 2 worktrees sem pendência, 1 worktree sem veredito")
+        #expect(board.groups[0].quietSummary == "2 sessões e 2 worktrees sem pendência, 1 sem veredito")
         #expect(board.groups[0].rows[0].detail == "1 container · no ar há 1 min")
         #expect(board.groups[0].rows[3].detail == "sem commit · 2 arquivos soltos")
     }
@@ -54,7 +54,7 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         let kept = Board(after, previous: first)
         #expect(kept.groups.map(\.title) == ["a", "b", "novo"])
         #expect(kept.groups[0].rows.map(\.id) == first.groups[0].rows.map(\.id))
-        #expect(Board(after).groups.map(\.title) == ["novo", "b", "a"])
+        #expect(Board(after).groups.map(\.title) == ["a", "novo", "b"])
     }
 
     @Test func keptOrphanStaysHiddenAfterRestart() {
@@ -110,7 +110,11 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         let gigabyte: UInt64 = 1_073_741_824
         #expect(!snapshot([project("a", stacks: [stack("s", upFor: 60, memory: 5 * gigabyte)])]).needsAttention)
         #expect(!snapshot([project("a", stacks: [stack("s", upFor: 2 * day, memory: gigabyte)])]).needsAttention)
-        #expect(snapshot([project("a", sessions: [session(1, idleFor: 2 * day, memory: 1)], stacks: [stack("s", upFor: 2 * day, memory: gigabyte)])]).needsAttention)
+        var idle = session(1, idleFor: 2 * day, memory: 1)
+        idle.isResumable = true
+        #expect(snapshot([project("a", sessions: [idle], stacks: [stack("s", upFor: 2 * day, memory: gigabyte)])]).needsAttention)
+        // Quem está trabalhando no projeto pode depender da stack, mesmo que ela esteja no ar há dias.
+        #expect(!snapshot([project("a", sessions: [session(1, status: "busy")], stacks: [stack("s", upFor: 2 * day, memory: 5 * gigabyte)])]).needsAttention)
         #expect(snapshot(pressure: .warning, []).needsAttention)
     }
 

@@ -15,19 +15,26 @@ extension AgentSession {
     public func isStale(at now: Date) -> Bool { !isRunning && Staleness.isStale(lastActivity, at: now) }
 }
 
-extension DockerStack {
-    /// Conta por tempo no ar, porque o Docker não informa o último uso.
-    public func isStale(at now: Date) -> Bool { Staleness.isStale(startedAt, at: now) }
+extension Project {
+    /// CPU, somada por núcleo, a partir da qual a stack está trabalhando para alguém.
+    private static let busyStack = 50.0
+
+    /// O Docker não informa o último uso. Vale o tempo no ar, desde que ninguém tenha trabalhado no projeto nesse meio tempo.
+    public func isStale(_ stack: DockerStack, at now: Date) -> Bool {
+        Staleness.isStale(stack.startedAt, at: now) && stack.cpuPercent < Self.busyStack && sessions.allSatisfy { $0.isStale(at: now) }
+    }
+}
+
+extension Worktree {
+    /// Sem commit e aberta há pouco é trabalho começando, não sobra.
+    func isLeftover(at now: Date) -> Bool {
+        state == .dead || state == .doneInUse || (state == .empty && Staleness.isStale(createdAt, at: now))
+    }
 }
 
 extension Snapshot {
-    /// Memória de sessões e stacks sem uso. Disco de worktree não entra.
-    public var reclaimableBytes: UInt64 {
-        projects.reduce(0) { total, project in
-            total + project.sessions.filter { $0.isStale(at: generatedAt) }.reduce(0) { $0 + $1.memoryBytes }
-                + project.stacks.filter { $0.isStale(at: generatedAt) }.reduce(0) { $0 + $1.memoryBytes }
-        }
-    }
+    /// Memória que o cartão "Dá para liberar" oferece. Disco de worktree não entra.
+    public var reclaimableBytes: UInt64 { sweep?.freed.memory ?? 0 }
 
     public var needsAttention: Bool {
         reclaimableBytes > 1_073_741_824 || memory.pressure == .warning || memory.pressure == .critical

@@ -81,10 +81,11 @@ import Testing
         #expect(try await box.state() == .uncommitted)
     }
 
-    @Test func detachedLockedAndRebasingAreUnknown() async throws {
+    @Test func lockedAndRebasingAreUnknown() async throws {
+        // Sem branch, mas no commit da main: não há nada nela que se perca.
         let detached = try await GitSandbox()
         try await detached.git("checkout", "-q", "--detach", in: detached.worktree)
-        #expect(try await detached.state() == .unknown)
+        #expect(try await detached.state() == .dead)
 
         let locked = try await GitSandbox()
         try await locked.git("worktree", "lock", locked.worktree)

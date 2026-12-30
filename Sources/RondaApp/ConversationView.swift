@@ -15,7 +15,7 @@ struct ConversationHeader: View {
                 Button("Nova conversa") { conversation.reset() }
                     .buttonStyle(ActionButtonStyle(kind: .plain))
                     .keyboardShortcut("n")
-                    .help("Apaga esta conversa e começa outra (⌘N)")
+                    .hint("Apaga esta conversa e começa outra (⌘N)")
             }
         }
         .padding(EdgeInsets(top: 11, leading: 10, bottom: 6, trailing: 10))
@@ -141,7 +141,7 @@ private struct TurnView: View {
         if isLast, isOld, let date = turn.answeredAt {
             HStack(spacing: 8) {
                 Text("Respondido há " + Format.elapsed(from: date, to: Date())).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
-                Button("Atualizar") { conversation.refresh() }.buttonStyle(ActionButtonStyle(kind: .plain)).help("Faz a mesma pergunta com o estado de agora")
+                Button("Atualizar") { conversation.refresh() }.buttonStyle(ActionButtonStyle(kind: .plain)).hint("Faz a mesma pergunta com o estado de agora")
             }
         }
         if provider == .codex { Text("Respondido pelo Codex").font(.system(size: 11)).foregroundStyle(Theme.mudo) }
@@ -236,7 +236,7 @@ struct AskBar: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .keyboardShortcut("k")
-        .help("Tirar dúvida ou pedir uma limpeza (⌘K)")
+        .hint("Tirar dúvida ou pedir uma limpeza (⌘K)")
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
     }
 
@@ -287,7 +287,7 @@ struct AskField: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 11, weight: .bold)).foregroundStyle(color).frame(width: 26, height: 26).background(fill, in: Circle()).contentShape(.circle)
         }
-        .buttonStyle(.plain).help(hint).accessibilityLabel(label)
+        .buttonStyle(.plain).hint(hint).accessibilityLabel(label)
         .padding(.trailing, -7)
     }
 }

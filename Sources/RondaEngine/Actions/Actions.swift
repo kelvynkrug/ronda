@@ -52,7 +52,7 @@ struct Actions: Sendable {
             let current = try sessions.check(shown, accepted: accepted)
             guard !onlyIfStale || current.isStale(at: Date()) else { throw ActionError("foi usada agora há pouco") }
             let ticket = current.isResumable ? current.sessionId.flatMap { id in
-                current.projectDirectory.flatMap { cwd in current.configDir.map { SessionTicket(sessionId: id, cwd: cwd, configDir: $0, host: current.host) } }
+                current.projectDirectory.flatMap { cwd in current.configDir.map { SessionTicket(sessionId: id, cwd: cwd, configDir: $0) } }
             } : nil
             let detail = (ticket == nil ? "Sessão encerrada" : "Fechada · conversa salva") + " · liberou até \(Format.size(current.memoryBytes))"
             await progress(ticket == nil ? "Encerrando" : "Fechando")
@@ -63,15 +63,16 @@ struct Actions: Sendable {
             await progress("Conferindo de novo")
             let plan: TrashedWorktree
             if case .folder = target { plan = try await worktrees.checkFolder(shown, accepted: accepted) } else { plan = try await worktrees.check(shown) }
-            let title = shown.branch ?? (shown.path as NSString).lastPathComponent
-            return try await record(HistoryEntry(title: title, detail: "Na Lixeira · branch mantida", undo: .restoreWorktree(plan))) { save in
+            let loose = shown.looseFiles > 0 ? "com " + Format.count(shown.looseFiles, "arquivo sem commit", "arquivos sem commit") : nil
+            let detail = ["Na Lixeira", loose, shown.branch.map { _ in "branch mantida" }].compactMap(\.self).joined(separator: " · ")
+            return try await record(HistoryEntry(title: shown.title, detail: detail, undo: .restoreWorktree(plan))) { save in
                 await progress("Movendo para a Lixeira")
                 try await worktrees.trash(plan) { try await save(.restoreWorktree($0)) }
             }
         case .files(let shown, let work):
             await progress("Conferindo de novo")
             let plan = try await worktrees.checkDiscard(shown, work, accepted: accepted)
-            let title = shown.branch ?? (shown.path as NSString).lastPathComponent, count = plan.item.count
+            let title = shown.title, count = plan.item.count
             let detail = Format.count(count, "arquivo descartado", "arquivos descartados") + " · cópia guardada"
             return try await record(HistoryEntry(title: title, detail: detail, undo: .restoreFiles(plan.item))) { _ in
                 await progress("Guardando a cópia e descartando")

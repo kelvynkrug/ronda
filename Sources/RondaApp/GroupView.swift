@@ -15,13 +15,13 @@ struct GroupView: View {
         if !group.title.isEmpty {
             SectionHeader(
                 title: group.title, weight: group.weight(board.arrangement.order), isExpanded: isExpanded,
-                needsAttention: !isExpanded && group.needsAttention, presence: isExpanded ? nil : group.presence, toggle: { monitor.setExpanded(group.id, !isExpanded) }
+                notice: isExpanded ? nil : group.notice, presence: isExpanded ? nil : group.presence, toggle: { monitor.setExpanded(group.id, !isExpanded) }
             ) {
                 if let closing = group.closing, !closing.isActive {
                     CircleButton(symbol: "power", label: "Encerrar projeto \(group.title)", hint: "Encerrar projeto: \(closing.note) sem perda. Mostra a lista antes.") { monitor.start(closing) }
                 }
             }
-            .help(isExpanded ? "" : group.summary)
+            .hint(isExpanded ? "" : group.summary)
         }
         // Aparece mesmo com o projeto recolhido: a pergunta foi pedida pelo título.
         if let closing = group.closing, closing.isActive { BatchCard(monitor: monitor, batch: closing) }

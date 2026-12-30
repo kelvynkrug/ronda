@@ -26,6 +26,8 @@ public struct Board: Sendable, Equatable {
         /// Caminho ou contexto completo, para a dica ao passar o mouse.
         public var help: String?
         public var action: Action?
+        /// Segunda ação, a lixeira da worktree que ainda tem trabalho.
+        public var removal: Action?
         /// Do que a linha é feita. Ela abre para mostrar.
         public var parts: [Row] = []
         /// Explicação no fim dos itens abertos.
@@ -105,7 +107,12 @@ public struct Board: Sendable, Equatable {
             return isProject ? [.online, .paused].first { all.contains($0) } : nil
         }
 
-        public var needsAttention: Bool { !tasks.isEmpty || (rows + quiet).contains(where: \.needsAttention) }
+        /// O que pede uma olhada, por extenso, para quando o grupo está recolhido. `isSafe`: tudo pode sair sem perda.
+        public var notice: (text: String, isSafe: Bool)? {
+            let items = rows + quiet, pending = items.filter { $0.tone == .attention }.count, safe = items.filter { $0.tone == .safe }.count + tasks.count
+            if pending > 0 { return ("\(pending + safe) para olhar", false) }
+            return safe > 0 ? (Format.count(safe, "pode sair", "podem sair"), true) : nil
+        }
 
         public func weight(_ order: Arrangement.Order) -> String {
             if order == .cpu { return Format.percent(cpu) }
@@ -243,7 +250,12 @@ public struct Board: Sendable, Equatable {
             ))
         }
         orphans = Self.stable(orphanRows.filter { !$0.0 }.map(\.1), previous?.orphans)
-        kept = orphanRows.filter(\.0).map(\.1)
+        // Mantido é decisão já tomada: não pede mais uma olhada.
+        kept = orphanRows.filter(\.0).map { orphan in
+            var row = orphan.1
+            row.tone = .quiet
+            return row
+        }
     }
 
     private let peakMemory: Double, peakDisk: Double, peakCPU: Double
@@ -540,33 +552,28 @@ public struct Board: Sendable, Equatable {
         let merged = worktree.pullRequest.map { "PR #\($0.number) mergeado" } ?? "já na main"
         let terminals = Format.count(worktree.idleTerminals, "terminal parado", "terminais parados")
         let (detail, tone): (String, Row.Tone) = switch worktree.state {
+        case .dead where !worktree.isLeftover(at: now): ("criada há pouco · na main", .quiet)
         case .dead: ("\(merged) · \(clean)", .safe)
         case .empty where !worktree.isLeftover(at: now): ("criada há pouco · ainda sem commit", .quiet)
         case .empty: ("nunca recebeu commit · \(clean)", .safe)
         case .doneInUse: ("\(merged) · \(inside)", .attention)
-        case .uncommitted: inUse ? ("em uso agora · \(loose)", .live) : ("sem commit · \(loose)", .attention)
+        case .uncommitted: inUse ? ("em uso agora · \(loose)", .live) : (Format.count(worktree.looseFiles, "arquivo sem commit", "arquivos sem commit"), .attention)
         case .alive: inUse ? ("em uso agora" + (worktree.reason == nil ? " · fora da main" : ""), .live) : ("tem commits fora da main", .quiet)
         case .unknown: (worktree.reason ?? "estado desconhecido", .unsure)
         }
         return Row(
-            id: rowId(worktree), kind: .worktree, title: worktree.branch ?? (worktree.path as NSString).lastPathComponent,
+            id: rowId(worktree), kind: .worktree, title: worktree.title,
             detail: detail, tone: tone, presence: tone == .live ? .online : nil, bytes: worktree.diskBytes, provider: .git, help: short(worktree.path) + (worktree.idleTerminals > 0 ? "\n\(terminals) nela" : ""),
             action: worktree.state.isDisposable ? Action(
                 title: "Apagar", isRecommended: worktree.ignoredFiles.isEmpty && worktree.isLeftover(at: now), confirmation: ignoredWarning(worktree),
-                help: "Move a pasta para a Lixeira. A branch continua e dá para restaurar." + (worktree.idleTerminals > 0 ? " Fica aberto: \(terminals)." : "")
-            ) : worktree.state == .doneInUse ? Action(title: "Abrir", effect: .reveal(worktree.path), help: "Mostra a pasta no Finder. " + staying(worktree))
-                : Action(title: "Revisar", effect: .review, help: "Mostra o que está nela e ajuda a levar para a main. " + staying(worktree))
+                help: "Move a pasta para a Lixeira. " + (worktree.branch == nil ? "Os commits já estão na main" : "A branch continua") + " e dá para restaurar." + (worktree.idleTerminals > 0 ? " Fica aberto: \(terminals)." : "")
+            ) : worktree.state == .doneInUse ? Action(title: "Abrir", effect: .reveal(worktree.path), help: "Mostra a pasta no Finder. O trabalho já está na main, mas há processo aberto nela.")
+                : Action(title: "Revisar", effect: .review, help: "Mostra o que está nela e ajuda a levar para a main."),
+            removal: worktree.state.isDisposable || worktree.state == .doneInUse || inUse ? nil : Action(
+                title: "Apagar a pasta", effect: worktree.folderRefusal.map { .explain("Não dá para apagar por aqui: \($0)") } ?? .end,
+                help: "Apagar a pasta. Ela vai para a Lixeira, com pergunta antes, e dá para restaurar."
+            )
         )
-    }
-
-    /// Por que a Ronda não oferece apagar.
-    private static func staying(_ worktree: Worktree) -> String {
-        switch worktree.state {
-        case _ where worktree.isAllInBranch && [.alive, .unknown].contains(worktree.state): "O trabalho está em commit na branch dela, então a folha oferece apagar só a pasta."
-        case .doneInUse: "O trabalho já está na main, mas há processo aberto nela."
-        case .unknown: "A Ronda não conseguiu confirmar se há trabalho só nela, então não a apaga."
-        case .uncommitted, .alive, .dead, .empty: "Há trabalho nela que não está na main, então a Ronda não a apaga."
-        }
     }
 
     private static func ignoredWarning(_ worktree: Worktree) -> String? {

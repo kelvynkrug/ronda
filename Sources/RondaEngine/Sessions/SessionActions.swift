@@ -6,7 +6,6 @@ public struct SessionTicket: Codable, Sendable, Equatable {
     public var sessionId: String
     public var cwd: String
     public var configDir: String
-    public var host: String?
 }
 
 struct SessionActions: Sendable {
@@ -14,7 +13,7 @@ struct SessionActions: Sendable {
     var configDirs: @Sendable () -> [String] = { SessionCollector.defaultConfigDirs() }
     /// Quanto esperar a conversa aparecer depois de abrir o terminal.
     var openingTime: Double = 25
-    /// Pasta dos arquivos `.command` abertos no Terminal.
+    /// Pasta dos arquivos `.command` abertos no terminal.
     var scripts: URL = History.defaultDirectory.appendingPathComponent("retomar")
 
     /// Abre um app do Mac, com ou sem arquivo. `false` quando ele não abriu.
@@ -80,8 +79,7 @@ struct SessionActions: Sendable {
         guard !sessions(ProcessCollector.collect()).contains(where: { $0.sessionId == ticket.sessionId }) else { throw ActionError("a conversa já está aberta") }
         let script = scripts.appendingPathComponent(ticket.sessionId + ".command")
         defer { try? FileManager.default.removeItem(at: script) }
-        let isInOrca = ticket.host == nil || ticket.host == "Orca"
-        if !(isInOrca ? await openInOrca(command, cwd: ticket.cwd) : false) { try await openInTerminal(command, script) }
+        _ = try await openInTerminal(command, script, cwd: ticket.cwd)
         // O terminal abrir não garante a conversa: a volta só vale quando a sessão aparece.
         guard await appeared(ticket.sessionId) else { throw ActionError("o terminal abriu, mas a conversa não apareceu. Veja o que ele mostra") }
     }
@@ -102,7 +100,7 @@ struct SessionActions: Sendable {
         sessions(ProcessCollector.collect()).filter { session in [session.cwd, session.projectDirectory].contains { $0.map { PathMatch.contains(folder, $0) } == true } }
     }
 
-    /// Abre uma conversa em modo de plano com o pedido, no Orca ou no Terminal. Devolve o que dizer ao usuário.
+    /// Abre uma conversa em modo de plano com o pedido, no iTerm ou no Terminal. Devolve o que dizer ao usuário.
     func start(_ request: String, in cwd: String, account: ClaudeAccount) async throws -> String {
         let id = UUID().uuidString.lowercased(), manager = FileManager.default, file = scripts.appendingPathComponent(id + ".md"), script = scripts.appendingPathComponent(id + ".command")
         // O texto vem de um arquivo para o shell não interpretar nada dele. O Claude o recebe como um argumento só.
@@ -113,9 +111,7 @@ struct SessionActions: Sendable {
             try Data(request.utf8).write(to: file, options: .atomic)
             try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch { throw ActionError("não foi possível preparar o pedido") }
-        let isInOrca = await openInOrca(command, cwd: cwd)
-        if !isInOrca { try await openInTerminal(command, script) }
-        let place = isInOrca ? "no Orca" : "no Terminal"
+        let place = "no " + (try await openInTerminal(command, script, cwd: cwd))
         // Na primeira vez numa pasta o Claude pergunta se pode confiar nela, e a conversa só começa depois.
         return await appeared(id) ? "Sessão aberta \(place), em modo de plano. Siga por lá" : "Abri \(place), mas a conversa ainda não começou. Veja o que ele pede"
     }
@@ -128,16 +124,7 @@ struct SessionActions: Sendable {
         }
     }
 
-    func openTerminal(in cwd: String) async throws {
-        if let workspace = await OrcaWorkspaces.containing(cwd, shell: shell),
-           // O Orca abre na raiz do espaço, que pode ser o projeto em volta desta pasta.
-           case let move = PathMatch.canonical(workspace) == PathMatch.canonical(cwd) ? [] : ["--command", "cd " + Self.quoted(cwd)],
-           let result = try? await shell.run(.orca, ["terminal", "create", "--worktree", "path:" + workspace] + move + ["--focus", "--json"], timeout: 20), result.ok {
-            _ = await launch("Orca", nil)
-            return
-        }
-        guard await launch("Terminal", cwd) else { throw ActionError("o Terminal não abriu") }
-    }
+    func openTerminal(in cwd: String) async throws { _ = try await openTerminalApp(cwd) }
 
     /// Texto digitado num shell interativo, então tudo que entra nele é validado ou vai entre aspas.
     static func resumeCommand(_ ticket: SessionTicket) -> String? {
@@ -165,23 +152,22 @@ struct SessionActions: Sendable {
         return ["CLAUDE_CONFIG_DIR": configDir]
     }
 
-    private func openInOrca(_ command: String, cwd: String) async -> Bool {
-        guard let workspace = await OrcaWorkspaces.containing(cwd, shell: shell),
-              let result = try? await shell.run(.orca, ["terminal", "create", "--worktree", "path:" + workspace, "--command", command, "--focus", "--json"], timeout: 20),
-              result.ok else { return false }
-        _ = await launch("Orca", nil)
-        return true
-    }
-
-    private func openInTerminal(_ command: String, _ file: URL) async throws {
+    /// Abre o comando numa aba e deixa o shell nela quando ele termina. Devolve o app usado.
+    private func openInTerminal(_ command: String, _ file: URL, cwd: String) async throws -> String {
         let manager = FileManager.default
         do {
             try manager.createDirectory(at: scripts, withIntermediateDirectories: true)
             // `-i` carrega os atalhos de conta do usuário.
-            try Data("#!/bin/zsh\nexec /bin/zsh -ilc \(Self.quoted(command))\n".utf8).write(to: file, options: .atomic)
+            try Data("#!/bin/zsh\n/bin/zsh -ilc \(Self.quoted(command))\ncd \(Self.quoted(cwd))\nexec /bin/zsh -il\n".utf8).write(to: file, options: .atomic)
             try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
-        } catch { throw ActionError("não foi possível preparar o Terminal") }
-        guard await launch("Terminal", file.path) else { throw ActionError("o Terminal não abriu") }
+        } catch { throw ActionError("não foi possível preparar o terminal") }
+        return try await openTerminalApp(file.path)
+    }
+
+    /// O iTerm abre arquivo e pasta numa aba da janela atual. Sem ele, vale o Terminal do macOS.
+    private func openTerminalApp(_ path: String) async throws -> String {
+        for app in ["iTerm", "Terminal"] where await launch(app, path) { return app }
+        throw ActionError("o terminal não abriu")
     }
 
     // MARK: sinais
@@ -205,25 +191,6 @@ struct SessionActions: Sendable {
             try? await Task.sleep(for: .milliseconds(100))
         }
         return true
-    }
-}
-
-/// Espaços que o Orca conhece, pelo próprio Orca.
-enum OrcaWorkspaces {
-    /// `nil` quando o Orca não está instalado ou não respondeu.
-    static func paths(shell: Shell) async -> [String]? {
-        struct Reply: Decodable {
-            struct Result: Decodable { var worktrees: [Item] }
-            struct Item: Decodable { var path: String }
-            var result: Result
-        }
-        guard let reply = try? await shell.run(.orca, ["worktree", "list", "--limit", "500", "--json"], timeout: 10), reply.ok else { return nil }
-        return (try? JSONDecoder().decode(Reply.self, from: reply.stdout))?.result.worktrees.map(\.path)
-    }
-
-    /// O mais específico entre os que contêm a pasta.
-    static func containing(_ path: String, shell: Shell) async -> String? {
-        await (paths(shell: shell) ?? []).filter { PathMatch.contains($0, path) }.max { $0.count < $1.count }
     }
 }
 

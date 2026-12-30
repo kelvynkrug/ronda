@@ -72,6 +72,7 @@ struct PopoverView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in available = Self.availableHeight }
         .foregroundStyle(Theme.texto)
         .background(LinearGradient(colors: [Theme.topo, Theme.fundo], startPoint: .top, endPoint: .init(x: 0.5, y: 0.45)))
+        .hintLayer()
         .preferredColorScheme(.dark)
     }
 

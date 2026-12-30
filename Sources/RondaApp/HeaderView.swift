@@ -92,7 +92,7 @@ struct SweepCard: View {
             Spacer(minLength: 4)
             Button("Rever") { monitor.start(sweep) }
                 .buttonStyle(ActionButtonStyle(kind: .filled))
-                .help("Mostra a lista antes. Você escolhe o que entra.")
+                .hint("Mostra a lista antes. Você escolhe o que entra.")
         }
         .padding(EdgeInsets(top: 9, leading: 10, bottom: 9, trailing: 12))
         .background(

@@ -53,7 +53,7 @@ Na pré-checagem da 2.1, contar todos os processos dentro da worktree. A varredu
 
 Ao preencher `mergedPullRequest` na fase 2, fazer isso antes da busca por repositórios em `WorktreeFactsReader.read`. Preenchido depois, uma worktree viva viraria morta sem passar por essa busca.
 
-Caso já conhecido (29/12/2026): a `padaria-antiga` aparece como desconhecida por "commits fora de qualquer branch". São versões antigas de um rebase, de uma branch que já foi apagada, sem trabalho perdido. A regra erra para o lado seguro. Se isso se repetir no uso, considerar só os commits feitos com HEAD destacado.
+Caso já conhecido (29/12/2026): a `padaria-antiga` aparece como desconhecida por "commits fora de qualquer branch". São versões antigas de um rebase, de uma branch que já foi apagada, sem trabalho perdido. Resolvido depois da v1: a worktree pode sair com pergunta, e esses commits ficam guardados em `refs/ronda`.
 
 ## Fase 2: ações básicas
 
@@ -177,6 +177,9 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 | Docker e Segundo plano abrem em itens com ação | `Board.swift`, `BackgroundCollector.swift`, `BackgroundActions.swift`, `AppActions.swift` | Nada que sustente terminal, sessão ou app é oferecido; ações testadas só com processos do próprio teste e Docker de mentira |
 | "Hibernar" vira "Fechar": o nome não dizia que a sessão encerra e a conversa fica salva. Sem retomada, segue "Encerrar" | `Board.swift`, `Actions.swift` | O retorno diz "conversa salva" e traz "Retomar" |
 | Apagar só a pasta da worktree fora da main | `WorktreeActions.swift`, `WorktreeSheet.swift` | Teste em repositório temporário: a branch guarda os commits e a pasta volta igual |
+| Lixeira na linha de toda worktree, mesmo com arquivos soltos ou HEAD destacado | `WorktreeFacts.swift`, `WorktreeState.swift`, `WorktreeActions.swift`, `Board.swift`, `ActionRow.swift` | Commit que só existe nela sempre recusa; arquivos soltos vão e voltam iguais; commits antigos e o que está preparado para commit sobrevivem a um `git gc` |
+| Grupo recolhido diz o que há nele e dicas aparecem ao passar o mouse | `Board.swift`, `Controls.swift`, `Hint.swift` | Captura com dados reais e conferência no uso |
+| Conversas e pastas abrem em abas do iTerm | `SessionActions.swift` | Teste com abridor de mentira e um arquivo inofensivo aberto no iTerm real |
 
 ## Revisão
 

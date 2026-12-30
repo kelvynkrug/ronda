@@ -21,11 +21,20 @@ struct ActionRow: View {
     }
 
     @ViewBuilder private var button: some View {
+        HStack(spacing: 2) {
+            if let removal = row.removal {
+                CircleButton(symbol: "trash", label: "\(removal.title) \(row.title)", hint: removal.help) { monitor.trashFolder(on: row.id) }
+            }
+            main
+        }
+    }
+
+    @ViewBuilder private var main: some View {
         if let action = row.action {
             let isOpen = action.effect == .open && monitor.isExpanded(row.id, default: false)
             Button(isOpen ? "Recolher" : action.title) { if action.effect == .open { monitor.setExpanded(row.id, !isOpen) } else { monitor.act(on: row.id) } }
                 .buttonStyle(ActionButtonStyle(kind: action.isRecommended ? .filled : .soft))
-                .help(action.help)
+                .hint(action.help)
                 .accessibilityLabel("\(isOpen ? "Recolher" : action.title) \(row.title)")
         }
     }

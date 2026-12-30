@@ -12,7 +12,7 @@ struct OrphansView: View {
 
     var body: some View {
         if !orphans.isEmpty || !kept.isEmpty {
-            SectionHeader(title: "Órfãos", weight: Format.size(orphans.reduce(0) { $0 + ($1.bytes ?? 0) }), isExpanded: isExpanded, needsAttention: !isExpanded && !orphans.isEmpty) {
+            SectionHeader(title: "Órfãos", weight: Format.size(orphans.reduce(0) { $0 + ($1.bytes ?? 0) }), isExpanded: isExpanded, notice: isExpanded || orphans.isEmpty ? nil : ("\(orphans.count) para olhar", false)) {
                 monitor.setExpanded("orfaos", !isExpanded)
             }
             if isExpanded { Card { items } }
@@ -21,16 +21,20 @@ struct OrphansView: View {
 
     @ViewBuilder private var items: some View {
         ForEach(orphans) { row in
-            ItemRow(row: row, value: row.value(.memory), share: share(row)) { CircleButton(symbol: "checkmark.circle", label: "Manter sempre: não listar de novo") { monitor.setKept(row, true) } }
+            ItemRow(row: row, value: row.value(.memory), share: share(row)) { button("Manter", "Continua no ar e deixa de aparecer nesta lista.", row, true) }
         }
         if !kept.isEmpty {
             Disclosure(title: Format.count(kept.count, "mantido por você", "mantidos por você"), isExpanded: $showsKept)
             if showsKept {
                 ForEach(kept) { row in
-                    ItemRow(row: row, value: row.value(.memory), share: share(row)) { CircleButton(symbol: "arrow.uturn.backward", label: "Voltar a listar") { monitor.setKept(row, false) } }
+                    ItemRow(row: row, value: row.value(.memory), share: share(row)) { button("Listar", "Volta a aparecer entre os órfãos.", row, false) }
                 }
             }
         }
+    }
+
+    private func button(_ title: String, _ hint: String, _ row: Board.Row, _ keep: Bool) -> some View {
+        Button(title) { monitor.setKept(row, keep) }.buttonStyle(ActionButtonStyle(kind: .soft)).hint(hint).accessibilityLabel("\(title) \(row.title)")
     }
 
     private func share(_ row: Board.Row) -> Double {

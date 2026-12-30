@@ -199,6 +199,14 @@ public final class RondaMonitor {
         perform(target, accepted: nil, on: id)
     }
 
+    /// A lixeira ao lado do botão da worktree. Sempre pergunta, ou diz por que não dá.
+    public func trashFolder(on id: String) {
+        guard activities[id]?.isBusy != true else { return }
+        guard let worktree = worktree(id), let removal = row(id)?.removal else { return finish(.failed("ela mudou, confira de novo"), on: id) }
+        if case .explain(let text) = removal.effect { return finish(.note(text), on: id, after: 60) }
+        ask(worktree.folderQuestion, .folder(worktree), on: id)
+    }
+
     public func confirm(_ id: String) {
         guard let question = questions.removeValue(forKey: id) else { return dismiss(id) }
         perform(question.target, accepted: question.text, on: id)

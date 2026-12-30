@@ -33,10 +33,11 @@ struct WorktreeFactsReader: Sendable {
         // `--untracked-files` explícito: a configuração do usuário pode esconder arquivos novos.
         async let status = readStatus(entry.path)
         async let index = readIndex(entry.path)
-        async let strayCommits = hasStrayCommits(entry.path, gitDirectory: gitDirectory)
+        async let strayCommits = strayCommits(entry.path, gitDirectory: gitDirectory)
 
         if let parsed = await status {
             facts.looseFiles = parsed.loose
+            facts.hasConflict = parsed.hasConflict
             facts.ignoredFiles = parsed.ignored.filter(Self.isRelevantIgnored)
         }
         let indexFacts = await index
@@ -56,8 +57,9 @@ struct WorktreeFactsReader: Sendable {
         if indexFacts?.hiddenEdits == true { facts.doubt = "tem arquivos marcados para o git ignorar mudanças" }
         switch await strayCommits {
         case .none: facts.doubt = facts.doubt ?? "não foi possível ler o histórico local"
-        case .some(true): facts.doubt = facts.doubt ?? "tem commits fora de qualquer branch"
-        case .some(false): break
+        case .some(let stray):
+            facts.oldCommits = stray.old
+            if stray.isUnique { facts.doubt = facts.doubt ?? WorktreeFacts.strayRefusal }
         }
         // A busca percorre a pasta inteira, então só roda quando a resposta mudaria o resultado.
         if [.dead, .doneInUse, .empty].contains(WorktreeClassifier.classify(facts).state) {
@@ -73,7 +75,7 @@ struct WorktreeFactsReader: Sendable {
     }
 
     /// Conta arquivo por arquivo. Se uma pasta nova for grande demais para isso, ela conta como um só.
-    private func readStatus(_ path: String) async -> (loose: Int, ignored: [String])? {
+    func readStatus(_ path: String) async -> (loose: Int, ignored: [String], hasConflict: Bool)? {
         for depth in ["all", "normal"] {
             guard let result = try? await shell.git(["status", "--porcelain=v1", "-z", "--untracked-files=" + depth, "--ignored=matching"], in: path, timeout: 30) else { return nil }
             if result.ok { return Self.parseStatus(result.text) }
@@ -82,17 +84,18 @@ struct WorktreeFactsReader: Sendable {
         return nil
     }
 
-    static func parseStatus(_ text: String) -> (loose: Int, ignored: [String]) {
-        var loose = 0, ignored: [String] = []
+    static func parseStatus(_ text: String) -> (loose: Int, ignored: [String], hasConflict: Bool) {
+        var loose = 0, ignored: [String] = [], hasConflict = false
         var fields = text.split(separator: "\0", omittingEmptySubsequences: true).makeIterator()
         while let field = fields.next() {
             let code = field.prefix(2)
             if code == "!!" { ignored.append(String(field.dropFirst(3))); continue }
             loose += 1
+            if code.contains("U") || code == "AA" || code == "DD" { hasConflict = true }
             // Renomeação e cópia trazem o caminho de origem no campo seguinte.
             if code.contains("R") || code.contains("C") { _ = fields.next() }
         }
-        return (loose, ignored)
+        return (loose, ignored, hasConflict)
     }
 
     /// Descarta só o que se recria sozinho e tem nome inconfundível. Nomes ambíguos (`out`, `dist`, `build`)
@@ -140,9 +143,9 @@ struct WorktreeFactsReader: Sendable {
         return Head(commit: lines[0], branch: lines[1].hasPrefix("refs/heads/") ? String(lines[1].dropFirst(11)) : nil)
     }
 
-    /// Commits que passaram pelo HEAD desta worktree e que nenhuma ref nem histórico de branch alcança. Eles só
-    /// existem no histórico do HEAD dela, que some junto com a pasta. `nil` quando a leitura falha.
-    private func hasStrayCommits(_ path: String, gitDirectory: String) async -> Bool? {
+    /// Commits que só esta worktree segura: passaram pelo HEAD dela, e nenhuma ref nem histórico de branch os alcança.
+    /// `isUnique`: o commit atual ou uma ref própria está entre eles. `old` são os que ficaram para trás no histórico. `nil` quando a leitura falha.
+    private func strayCommits(_ path: String, gitDirectory: String) async -> (isUnique: Bool, old: [String])? {
         // Sem o arquivo o git devolve um histórico vazio, que pareceria uma worktree sem commits soltos.
         guard FileManager.default.fileExists(atPath: gitDirectory + "/logs/HEAD"),
               let log = try? await shell.git(["log", "-g", "--format=%H %gs", "HEAD", "--"], in: path), log.ok,
@@ -154,11 +157,15 @@ struct WorktreeFactsReader: Sendable {
         let ownRefs = refs.text.split(whereSeparator: \.isNewline).map { $0.split(separator: " ").map(String.init) }
         // O que não é commit nem tag o git não sabe procurar nas branches.
         guard ownRefs.allSatisfy({ $0.count == 2 && ["commit", "tag"].contains($0[0]) }) else { return nil }
-        let candidates = Set(Self.commitsToCheck(log.text)).subtracting(kept).union(ownRefs.map { $0[1] })
-        if candidates.isEmpty { return false }
+        guard let head = await currentHead(path) else { return nil }
+        // O histórico de uma branch expira, então o commit atual precisa de uma ref que o segure.
+        let candidates = Set(Self.commitsToCheck(log.text)).subtracting(kept).union([head.commit] + ownRefs.map { $0[1] })
         guard candidates.count < 5000,
-              let stray = try? await shell.git(["rev-list", "--ignore-missing", "-n", "1"] + candidates.sorted() + ["--not"] + own.map { "--exclude=\($0)/*" } + ["--all"], in: path), stray.ok else { return nil }
-        return !stray.trimmed.isEmpty
+              // Só o que o usuário não apaga sem querer. `--all` contaria o HEAD dela, e o stash some num `git stash drop`.
+              let stray = try? await shell.git(["rev-list", "--ignore-missing", "-n", "200"] + candidates.sorted() + ["--not", "--branches", "--tags", "--remotes"], in: path), stray.ok else { return nil }
+        let commits = stray.text.split(whereSeparator: \.isNewline).map(String.init), current = Set([head.commit] + ownRefs.map { $0[1] })
+        guard commits.count < 200, current.isDisjoint(with: commits) else { return (true, []) }
+        return (false, commits)
     }
 
     /// Um rebase que volta para a branch deixa nela o resultado, então os passos intermediários não contam.

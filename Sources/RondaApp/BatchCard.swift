@@ -47,7 +47,7 @@ struct BatchCard: View {
         case .ready:
             Button("Fechar tarefa") { monitor.start(batch) }
                 .buttonStyle(ActionButtonStyle(kind: batch.hasRisk ? .outline : .filled))
-                .help("Faz os passos abaixo em ordem e para no primeiro erro. Cada um pode ser desfeito no Histórico.")
+                .hint("Faz os passos abaixo em ordem e para no primeiro erro. Cada um pode ser desfeito no Histórico.")
                 .accessibilityLabel("Fechar tarefa \(batch.title)")
         case .confirming:
             Button("Cancelar") { monitor.dismiss(batch.id) }.buttonStyle(ActionButtonStyle(kind: .plain))
@@ -93,7 +93,7 @@ struct BatchCard: View {
         }
         .foregroundStyle(Theme.mudo)
         .padding(.top, 2)
-        .help(batch.left.map { "\($0.title): \($0.reason)" }.joined(separator: "\n"))
+        .hint(batch.left.map { "\($0.title): \($0.reason)" }.joined(separator: "\n"))
         .accessibilityElement(children: .combine)
     }
 }

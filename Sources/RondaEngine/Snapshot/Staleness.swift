@@ -28,7 +28,13 @@ extension Project {
 extension Worktree {
     /// Sem commit e aberta há pouco é trabalho começando, não sobra.
     func isLeftover(at now: Date) -> Bool {
-        state == .dead || state == .doneInUse || (state == .empty && Staleness.isStale(createdAt, at: now))
+        switch state {
+        case .doneInUse: true
+        // Sem branch, a recém-criada também está no commit da main.
+        case .dead: branch != nil || Staleness.isStale(createdAt, at: now)
+        case .empty: Staleness.isStale(createdAt, at: now)
+        default: false
+        }
     }
 }
 

@@ -35,7 +35,10 @@ struct RondaApp: App {
     var body: some Scene {
         MenuBarExtra {
             PopoverView(monitor: monitor, conversation: conversation)
-                .background(WindowVisibility { monitor.setOpen($0) })
+                .background(WindowVisibility { isVisible in
+                    monitor.setOpen(isVisible)
+                    if !isVisible { HintCenter.shared.reset() }
+                })
         } label: {
             MenuBarIcon(monitor: monitor, radar: radar)
         }
@@ -64,8 +67,6 @@ private struct WindowVisibility: NSViewRepresentable {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
             guard let window else { return changed(false) }
-            // A Ronda não vira o app ativo ao abrir, e sem isto o macOS não mostra nenhuma dica dela.
-            window.allowsToolTipsWhenApplicationIsInactive = true
             NotificationCenter.default.addObserver(
                 self, selector: #selector(update), name: NSWindow.didChangeOcclusionStateNotification, object: window
             )

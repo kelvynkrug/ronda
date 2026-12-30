@@ -45,7 +45,7 @@ struct HistoryView: View {
             .padding(.horizontal, 8)
             .frame(minHeight: 44)
             .opacity(entry.state == .undone ? 0.7 : 1)
-            .help("\(entry.title)\n\(detail(entry))\n\(entry.date.formatted(date: .abbreviated, time: .shortened))")
+            .hint("\(entry.title)\n\(detail(entry))\n\(entry.date.formatted(date: .abbreviated, time: .shortened))")
         }
     }
 

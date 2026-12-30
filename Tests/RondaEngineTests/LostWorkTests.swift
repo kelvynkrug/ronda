@@ -101,6 +101,8 @@ import Testing
         try await box.git("-c", "core.editor=true", "rebase", "--continue", in: box.worktree)
         try await box.git("checkout", "-q", box.branch, in: box.worktree)
         #expect(try await box.state() == .unknown)
+        // A resolução ficou para trás: dá para apagar com pergunta, e ela é guardada.
+        #expect(try await box.facts().oldCommits.isEmpty == false)
     }
 
     @Test func mergeOfBranchNamedRebaseIsLostWork() async throws {

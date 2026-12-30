@@ -27,9 +27,14 @@ private struct Bench {
         }
     }
 
+    func collectGarbage() async throws {
+        try await box.git("reflog", "expire", "--expire-unreachable=now", "--all")
+        try await box.git("gc", "-q", "--prune=now")
+    }
+
     func shown() async throws -> Worktree {
         let facts = try await box.facts(), verdict = WorktreeClassifier.classify(facts)
-        return Worktree(path: box.worktree, repository: box.repo, branch: facts.branch, head: facts.head, state: verdict.state, looseFiles: 0, ignoredFiles: facts.ignoredFiles, processesInside: 0, isAllInBranch: facts.isAllInBranch)
+        return Worktree(path: box.worktree, repository: box.repo, branch: facts.branch, head: facts.head, state: verdict.state, looseFiles: facts.looseFiles ?? 0, ignoredFiles: facts.ignoredFiles, processesInside: 0, isInBase: facts.isInBase, oldCommits: facts.oldCommits.count, folderRefusal: facts.folderRefusal)
     }
 
     func trashIt() async throws -> TrashedWorktree {
@@ -67,7 +72,7 @@ private struct Bench {
         try bench.box.write("f.txt", "outra coisa\n", in: bench.box.worktree)
         try await bench.box.commitAll("ainda fora da main", in: bench.box.worktree)
         let shown = try await bench.shown(), head = try await bench.box.git("rev-parse", "HEAD", in: bench.box.worktree)
-        #expect(shown.state == .alive && shown.isAllInBranch)
+        #expect(shown.state == .alive && shown.folderRefusal == nil)
         await #expect(throws: ActionError("agora tem commits fora da main")) { try await bench.actions.check(shown) }
         await #expect(throws: ActionError(shown.folderQuestion, needsConfirmation: true)) { try await bench.actions.checkFolder(shown, accepted: nil) }
         #expect(shown.folderQuestion.contains("Vão junto arquivos fora do git: .env."))
@@ -86,8 +91,7 @@ private struct Bench {
         try await bench.box.commitAll("ainda fora da main", in: bench.box.worktree)
         let shown = try await bench.shown()
         try bench.box.write("novo.txt", "x", in: bench.box.worktree)
-        #expect(try await !bench.shown().isAllInBranch)
-        await #expect(throws: ActionError("agora tem 1 arquivo solto")) { try await bench.actions.checkFolder(shown, accepted: shown.folderQuestion) }
+        await #expect(throws: ActionError("agora tem 1 arquivo solto, confira de novo")) { try await bench.actions.checkFolder(shown, accepted: shown.folderQuestion) }
         try FileManager.default.removeItem(atPath: bench.box.worktree + "/novo.txt")
         // Commit guardado só numa ref da própria worktree some junto com ela.
         let head = try await bench.box.git("rev-parse", "HEAD", in: bench.box.worktree)
@@ -97,7 +101,7 @@ private struct Bench {
         try await bench.box.git("update-ref", "refs/worktree/guardado", "HEAD", in: bench.box.worktree)
         try await bench.box.git("checkout", "-q", bench.box.branch, in: bench.box.worktree)
         #expect(try await bench.box.git("rev-parse", "HEAD", in: bench.box.worktree) == head)
-        await #expect(throws: ActionError("tem commits fora de qualquer branch")) { try await bench.actions.checkFolder(shown, accepted: shown.folderQuestion) }
+        await #expect(throws: ActionError(WorktreeFacts.strayRefusal)) { try await bench.actions.checkFolder(shown, accepted: shown.folderQuestion) }
         try await bench.box.git("branch", "salva", "refs/worktree/guardado", in: bench.box.worktree)
         // Um arquivo guardado direto numa ref também só existe ali.
         let blob = try await bench.box.git("rev-parse", "HEAD:f.txt", in: bench.box.worktree)
@@ -109,6 +113,158 @@ private struct Bench {
         try bench.box.write("node_modules/.gitignore", "*\n", in: bench.box.worktree)
         await #expect(throws: ActionError("tem outro repositório ou worktree dentro")) { try await bench.actions.checkFolder(shown, accepted: shown.folderQuestion) }
         #expect(bench.exists(bench.box.worktree))
+    }
+
+    /// Caso real de 30/12/2026: worktree solta num commit que já está na main.
+    @Test func detachedWorktreeAlreadyInMainLeavesAndComesBack() async throws {
+        let bench = try await Bench()
+        try await bench.box.git("checkout", "-q", "--detach", "origin/main", in: bench.box.worktree)
+        let shown = try await bench.shown(), item = try await bench.trashIt()
+        #expect(shown.state == .dead && shown.branch == nil && item.branch == nil && !bench.exists(bench.box.worktree))
+        #expect(try await bench.worktrees == 1)
+        #expect(item.keeper == nil)
+        try await bench.actions.restore(item)
+        #expect(try await bench.box.git("rev-parse", "HEAD", in: bench.box.worktree) == item.head)
+        #expect(try await bench.box.state() == .dead && bench.read(bench.box.worktree + "/.env") == "segredo")
+    }
+
+    /// O commit que só o HEAD solto segura some com a pasta, então nem com confirmação ela sai.
+    @Test func detachedCommitThatExistsOnlyThereStays() async throws {
+        let bench = try await Bench()
+        try await bench.box.git("checkout", "-q", "--detach", in: bench.box.worktree)
+        try bench.box.write("f.txt", "só aqui\n", in: bench.box.worktree)
+        try await bench.box.commitAll("solto", in: bench.box.worktree)
+        let shown = try await bench.shown()
+        #expect(shown.state == .unknown && shown.folderRefusal == WorktreeFacts.strayRefusal)
+        await #expect(throws: ActionError(WorktreeFacts.strayRefusal)) { try await bench.actions.checkFolder(shown, accepted: shown.folderQuestion) }
+        // O histórico de uma branch não basta, porque ele expira.
+        try await bench.box.git("branch", "guardada", "HEAD", in: bench.box.worktree)
+        try await bench.box.git("branch", "-f", "guardada", "main")
+        #expect(try await bench.shown().folderRefusal == WorktreeFacts.strayRefusal)
+        try await bench.box.git("branch", "-f", "guardada", "HEAD", in: bench.box.worktree)
+        let safe = try await bench.shown()
+        #expect(safe.folderRefusal == nil && safe.folderQuestion.contains("Os commits continuam no repositório."))
+        _ = try await bench.actions.checkFolder(safe, accepted: safe.folderQuestion)
+    }
+
+    /// Item gravado por uma versão anterior, sem os campos novos.
+    @Test func oldHistoryEntryStillRestores() throws {
+        let item = try JSONDecoder().decode(TrashedWorktree.self, from: Data(#"{"repository":"/r","path":"/w","branch":"feat/x","head":"abc","registryName":"w","registryBackup":"/b","trashedPath":"/t"}"#.utf8))
+        #expect(item.branch == "feat/x" && item.looseFiles == nil && item.trashedPath == "/t")
+    }
+
+    /// Caso real de 30/12/2026: a branch foi refeita, entrou na main e saiu do repositório. No histórico da worktree
+    /// ficou a versão de antes, com conteúdo que não está em lugar nenhum. Ela sobrevive a uma limpeza do git.
+    @Test func oldCommitsAreKeptThroughGarbageCollection() async throws {
+        let bench = try await Bench()
+        try bench.box.write("extra.txt", "só na primeira\n", in: bench.box.worktree)
+        try await bench.box.commitAll("trabalho", in: bench.box.worktree)
+        let old = try await bench.box.git("rev-parse", "HEAD", in: bench.box.worktree)
+        try await bench.box.git("rm", "-q", "extra.txt", in: bench.box.worktree)
+        try bench.box.write("f.txt", "segunda\n", in: bench.box.worktree)
+        try await bench.box.git("commit", "-q", "-a", "--amend", "--no-edit", in: bench.box.worktree)
+        try await bench.box.git("checkout", "-q", "--detach", "origin/main", in: bench.box.worktree)
+        try await bench.box.git("branch", "-D", bench.box.branch)
+        let shown = try await bench.shown()
+        #expect(shown.state == .unknown && shown.folderRefusal == nil)
+        #expect(shown.oldCommits == 3 && shown.folderQuestion.contains("3 commits antigos, fora de qualquer branch, ficam guardados"))
+        await #expect(throws: ActionError.self) { try await bench.actions.check(shown) }
+        // A pergunta de uma leitura velha, que não falava dos commits, não vale.
+        var stale = shown
+        stale.oldCommits = 0
+        await #expect(throws: ActionError(shown.folderQuestion, needsConfirmation: true)) { try await bench.actions.checkFolder(stale, accepted: stale.folderQuestion) }
+
+        var item: TrashedWorktree?
+        try await bench.actions.trash(bench.actions.checkFolder(shown, accepted: shown.folderQuestion)) { item = $0 }
+        try await bench.collectGarbage()
+        #expect(try await bench.box.git("show", old + ":extra.txt") == "só na primeira")
+        try await bench.actions.restore(#require(item))
+        #expect(try await bench.shown().oldCommits == 3)
+        #expect(try await bench.box.git("for-each-ref", "refs/ronda").isEmpty)
+    }
+
+    /// O que foi preparado para commit e depois mudou no disco só existe no índice.
+    @Test(arguments: [false, true]) func stagedContentIsKeptThroughGarbageCollection(deleted: Bool) async throws {
+        let bench = try await Bench()
+        try bench.box.write("novo.txt", "preparado\n", in: bench.box.worktree)
+        try await bench.box.git("add", "novo.txt", in: bench.box.worktree)
+        if deleted { try FileManager.default.removeItem(atPath: bench.box.worktree + "/novo.txt") } else { try bench.box.write("novo.txt", "outro\n", in: bench.box.worktree) }
+        let shown = try await bench.shown()
+        var item: TrashedWorktree?
+        try await bench.actions.trash(bench.actions.checkFolder(shown, accepted: shown.folderQuestion)) { item = $0 }
+        try await bench.collectGarbage()
+        try await bench.actions.restore(#require(item))
+        #expect(try await bench.box.git("show", ":novo.txt", in: bench.box.worktree) == "preparado")
+    }
+
+    @Test func intentToAddComesBackWithAHealthyRepository() async throws {
+        let bench = try await Bench()
+        try bench.box.write("novo.txt", "conteúdo\n", in: bench.box.worktree)
+        try await bench.box.git("add", "-N", "novo.txt", in: bench.box.worktree)
+        let shown = try await bench.shown()
+        var item: TrashedWorktree?
+        try await bench.actions.trash(bench.actions.checkFolder(shown, accepted: shown.folderQuestion)) { item = $0 }
+        try await bench.collectGarbage()
+        try await bench.actions.restore(#require(item))
+        try await bench.collectGarbage()
+        #expect(bench.read(bench.box.worktree + "/novo.txt") == "conteúdo\n")
+    }
+
+    @Test func conflictLeftByAStashIsRefusedUpFront() async throws {
+        let bench = try await Bench()
+        try bench.box.write("f.txt", "um\n", in: bench.box.worktree)
+        try await bench.box.git("stash", "-q", in: bench.box.worktree)
+        try bench.box.write("f.txt", "dois\n", in: bench.box.worktree)
+        try await bench.box.commitAll("dois", in: bench.box.worktree)
+        _ = try? await bench.box.git("stash", "pop", "-q", in: bench.box.worktree)
+        #expect(try await bench.shown().folderRefusal == "tem conflito não resolvido")
+    }
+
+    /// Com HEAD solto, a branch que segurava o commit pode sumir enquanto a pasta está na Lixeira.
+    @Test func detachedCommitSurvivesWithoutItsBranch() async throws {
+        let bench = try await Bench()
+        try bench.box.write("f.txt", "outra coisa\n", in: bench.box.worktree)
+        try await bench.box.commitAll("ainda fora da main", in: bench.box.worktree)
+        try await bench.box.git("checkout", "-q", "--detach", in: bench.box.worktree)
+        let shown = try await bench.shown()
+        var item: TrashedWorktree?
+        try await bench.actions.trash(bench.actions.checkFolder(shown, accepted: shown.folderQuestion)) { item = $0 }
+        try await bench.box.git("branch", "-D", bench.box.branch)
+        try await bench.collectGarbage()
+        try await bench.actions.restore(#require(item))
+        #expect(bench.read(bench.box.worktree + "/f.txt") == "outra coisa\n")
+    }
+
+    /// Stash some num `git stash drop`, então não guarda commit de ninguém.
+    @Test func stashIsNotASafePlace() async throws {
+        let bench = try await Bench()
+        try await bench.box.git("checkout", "-q", "--detach", in: bench.box.worktree)
+        try bench.box.write("f.txt", "só aqui\n", in: bench.box.worktree)
+        try await bench.box.commitAll("solto", in: bench.box.worktree)
+        try bench.box.write("f.txt", "sujo\n", in: bench.box.worktree)
+        try await bench.box.git("stash", "-q", in: bench.box.worktree)
+        #expect(try await bench.shown().folderRefusal == WorktreeFacts.strayRefusal)
+    }
+
+    /// Com arquivos soltos a pasta inteira vai para a Lixeira, depois da pergunta, e volta igual.
+    @Test func looseFilesGoAlongAndComeBack() async throws {
+        let bench = try await Bench()
+        try bench.box.write("f.txt", "mexido\n", in: bench.box.worktree)
+        try bench.box.write("novo/a.txt", "novo", in: bench.box.worktree)
+        let shown = try await bench.shown(), before = try await bench.box.git("status", "--porcelain", in: bench.box.worktree)
+        #expect(shown.state == .uncommitted && shown.folderQuestion.contains("2 arquivos sem commit vão junto"))
+        await #expect(throws: ActionError.self) { try await bench.actions.check(shown) }
+        await #expect(throws: ActionError(shown.folderQuestion, needsConfirmation: true)) { try await bench.actions.checkFolder(shown, accepted: nil) }
+        let plan = try await bench.actions.checkFolder(shown, accepted: shown.folderQuestion)
+        // Um arquivo criado entre a conferência e a mudança desfaz tudo.
+        try bench.box.write("tarde.txt", "x", in: bench.box.worktree)
+        await #expect(throws: NothingChanged.self) { try await bench.attempt(plan) }
+        try FileManager.default.removeItem(atPath: bench.box.worktree + "/tarde.txt")
+        var item: TrashedWorktree?
+        try await bench.actions.trash(bench.actions.checkFolder(shown, accepted: shown.folderQuestion)) { item = $0 }
+        #expect(!bench.exists(bench.box.worktree) && bench.read(bench.trash + "/wt/novo/a.txt") == "novo")
+        try await bench.actions.restore(#require(item))
+        #expect(try await bench.box.git("status", "--porcelain", in: bench.box.worktree) == before)
     }
 
     @Test func anotherWorktreeWithMissingFolderKeepsItsRegistry() async throws {
@@ -185,14 +341,14 @@ private struct Bench {
 
     @Test func restoreRespectsWhatHappenedToTheBranch() async throws {
         let bench = try await Bench(), item = try await bench.trashIt()
-        try await bench.box.git("worktree", "add", "-q", bench.box.root + "/x", item.branch)
+        try await bench.box.git("worktree", "add", "-q", bench.box.root + "/x", bench.box.branch)
         await #expect(throws: ActionError("a branch feat/x está aberta em outra pasta")) { try await bench.actions.restore(item) }
         try await bench.box.git("worktree", "remove", bench.box.root + "/x")
-        try await bench.box.git("branch", "-f", item.branch, "main")
+        try await bench.box.git("branch", "-f", bench.box.branch, "main")
         await #expect(throws: ActionError("a branch feat/x mudou depois. A pasta continua na Lixeira")) { try await bench.actions.restore(item) }
-        try await bench.box.git("branch", "-D", item.branch)
+        try await bench.box.git("branch", "-D", bench.box.branch)
         try await bench.actions.restore(item)
-        #expect(try await bench.box.git("rev-parse", item.branch) == item.head)
+        #expect(try await bench.box.git("rev-parse", bench.box.branch) == item.head)
     }
 
     /// Se o app cair logo depois de mover, o registro ainda está no repositório e não existe cópia.
@@ -272,9 +428,9 @@ private struct Bench {
     @Test func putBackInFinderOnlyNeedsTheRegistry() async throws {
         let bench = try await Bench(), item = try await bench.trashIt(), place = try #require(item.trashedPath)
         try FileManager.default.moveItem(atPath: place, toPath: item.path)
-        try await bench.box.git("branch", "-f", item.branch, "main")
+        try await bench.box.git("branch", "-f", bench.box.branch, "main")
         await #expect(throws: ActionError("a branch feat/x mudou depois")) { try await bench.actions.restore(item) }
-        try await bench.box.git("branch", "-f", item.branch, item.head)
+        try await bench.box.git("branch", "-f", bench.box.branch, item.head)
         try await bench.actions.restore(item)
         #expect(try await bench.box.git("status", "--porcelain", in: bench.box.worktree) == "")
         #expect(try await bench.worktrees == 2)

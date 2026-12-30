@@ -44,7 +44,7 @@ private func board(_ projects: [Project], batches: [Batch] = [], previous: Board
 
         // O cartão substitui as linhas dos itens que ele mostra.
         let group = board([project]).groups[0]
-        #expect(group.tasks.map(\.id) == [task.id] && group.needsAttention)
+        #expect(group.tasks.map(\.id) == [task.id] && group.notice?.text == "1 pode sair" && group.notice?.isSafe == true)
         #expect((group.rows + group.quiet).map(\.title).sorted() == ["s2", "s3", "y"])
     }
 

@@ -3,7 +3,7 @@ import Foundation
 /// Caminhos absolutos das ferramentas externas. App gráfico não herda o PATH do terminal,
 /// então a busca parte de pastas conhecidas antes de olhar o PATH.
 public struct Tools: Sendable {
-    public enum Name: String, CaseIterable, Sendable { case git, docker, gh, claude, codex, orca }
+    public enum Name: String, CaseIterable, Sendable { case git, docker, gh, claude, codex }
 
     private let paths: [Name: String]
     public let searchPath: [String]

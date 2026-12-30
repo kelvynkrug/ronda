@@ -99,7 +99,7 @@ extension Project {
             "PR #\(pull.number) mergeado" + (pull.mergedAt.map { " há " + Format.elapsed(from: $0, to: now) } ?? "")
         }
         return Batch(
-            id: Batch.taskId(worktree), kind: .task, group: path, title: worktree.branch ?? (worktree.path as NSString).lastPathComponent,
+            id: Batch.taskId(worktree), kind: .task, group: path, title: worktree.title,
             note: "Tarefa concluída · " + (merged ?? "já na main"),
             steps: sessions.map(Batch.step) + stacks.map(Batch.step) + [Batch.step(worktree)]
         )
@@ -134,7 +134,7 @@ extension Project {
             let held = self.sessions(in: worktree).map(Board.rowId) + self.stacks(in: worktree).map(Board.rowId)
             step.needs = Set(held)
             switch worktree.state {
-            case .empty where !worktree.isLeftover(at: now): leave(step, "criada há pouco")
+            case .empty where !worktree.isLeftover(at: now), .dead where !worktree.isLeftover(at: now): leave(step, "criada há pouco")
             case .dead, .empty, .doneInUse:
                 if step.risk != nil { leave(step, Format.count(worktree.ignoredFiles.count, "arquivo fora do git", "arquivos fora do git")) }
                 else if !leaving.isSuperset(of: held) || (worktree.state == .doneInUse && held.isEmpty) { leave(step, "em uso") }
@@ -189,7 +189,7 @@ extension Batch {
     }
 
     static func step(_ worktree: Worktree) -> Step {
-        Step(id: Board.rowId(worktree), kind: .worktree, title: worktree.branch ?? (worktree.path as NSString).lastPathComponent, verb: "apagar",
+        Step(id: Board.rowId(worktree), kind: .worktree, title: worktree.title, verb: "apagar",
              bytes: worktree.diskBytes, risk: worktree.ignoredSummary.map { "Vão junto arquivos fora do git: " + $0 }, target: .worktree(worktree))
     }
 }

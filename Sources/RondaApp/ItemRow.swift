@@ -30,7 +30,7 @@ struct ItemRow<Accessory: View>: View {
         .frame(height: 44)
         .background(hovering ? Theme.cartao : .clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onHover { hovering = $0 }
-        .help([row.title, row.detail, row.presence?.meaning, row.help].compactMap(\.self).joined(separator: "\n"))
+        .hint([row.title, row.detail, row.presence?.meaning, row.help].compactMap(\.self).joined(separator: "\n"))
         .accessibilityElement(children: .contain)
     }
 

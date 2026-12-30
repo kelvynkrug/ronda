@@ -20,7 +20,7 @@ enum Table {
                 if w.looseFiles > 0 { detail += ", \(w.looseFiles) arquivos soltos" }
                 if w.processesInside > 0 { detail += ", \(w.processesInside) processos dentro" }
                 if !w.ignoredFiles.isEmpty { detail += ", \(w.ignoredFiles.count) ignorados" }
-                lines.append(row("worktree", w.branch ?? (w.path as NSString).lastPathComponent, w.diskBytes, detail))
+                lines.append(row("worktree", w.title, w.diskBytes, detail))
             }
         }
         if !s.repeatedCommands.isEmpty {

@@ -41,7 +41,7 @@ struct ArrangementBar: View {
                 .contentShape(.capsule)
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .help("Ordenar por \(monitor.arrangement.order.title.lowercased())")
+            .hint("Ordenar por \(monitor.arrangement.order.title.lowercased())")
             .accessibilityLabel("Ordenar por")
             .accessibilityValue(monitor.arrangement.order.title)
         }
@@ -62,7 +62,7 @@ struct CircleButton: View {
         }
         .buttonStyle(QuietButtonStyle())
         .onHover { hovering = $0 }
-        .help(hint ?? label)
+        .hint(hint ?? label)
         .accessibilityLabel(label)
     }
 }
@@ -131,8 +131,8 @@ struct SectionHeader<Accessory: View>: View {
     let title: String
     var weight = ""
     var isExpanded = true
-    /// Sinal âmbar para o que está recolhido e pede uma olhada.
-    var needsAttention = false
+    /// O que está recolhido e pede uma olhada, por extenso.
+    var notice: (text: String, isSafe: Bool)?
     /// Se há sessão trabalhando ou em pausa no que está recolhido.
     var presence: Board.Row.Presence?
     var toggle: () -> Void
@@ -146,13 +146,18 @@ struct SectionHeader<Accessory: View>: View {
                 HStack(spacing: 8) {
                     Text(title).font(Theme.rounded(13.5)).foregroundStyle(Theme.texto).lineLimit(1).truncationMode(.middle)
                     if let presence { PresenceDot(presence: presence) }
-                    if needsAttention { VerdictMark(symbol: "exclamationmark", color: Theme.ambar) }
+                    if let notice {
+                        HStack(spacing: 3) {
+                            VerdictMark(symbol: notice.isSafe ? "checkmark" : "exclamationmark", color: notice.isSafe ? Theme.menta : Theme.ambar)
+                            Text(notice.text).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).lineLimit(1).fixedSize()
+                        }
+                    }
                     Spacer(minLength: 0)
                 }
                 .frame(height: 30)
                 .contentShape(.rect)
             }
-            .accessibilityValue((isExpanded ? "aberto" : "fechado") + (presence == .online ? ", com sessão ativa" : "") + (needsAttention ? ", pede atenção" : ""))
+            .accessibilityValue((isExpanded ? "aberto" : "fechado") + (presence == .online ? ", com sessão ativa" : "") + (notice.map { ", " + $0.text } ?? ""))
             .accessibilityAddTraits(.isHeader)
             accessory.opacity(hovering ? 1 : 0.001)
             Button(action: toggle) {
@@ -171,8 +176,8 @@ struct SectionHeader<Accessory: View>: View {
 }
 
 extension SectionHeader where Accessory == EmptyView {
-    init(title: String, weight: String = "", isExpanded: Bool, needsAttention: Bool = false, toggle: @escaping () -> Void) {
-        self.init(title: title, weight: weight, isExpanded: isExpanded, needsAttention: needsAttention, toggle: toggle) { EmptyView() }
+    init(title: String, weight: String = "", isExpanded: Bool, notice: (text: String, isSafe: Bool)? = nil, toggle: @escaping () -> Void) {
+        self.init(title: title, weight: weight, isExpanded: isExpanded, notice: notice, toggle: toggle) { EmptyView() }
     }
 }
 

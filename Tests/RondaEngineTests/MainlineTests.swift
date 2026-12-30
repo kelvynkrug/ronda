@@ -44,38 +44,39 @@ import Testing
         #expect(ClaudeAccount.last(in: ["/p/Sertão".decomposedStringWithCanonicalMapping, "/r"], among: accounts) == accounts[1])
     }
 
-    /// Um `orca` de mentira guarda o comando, que então roda num shell com um `claude` de mentira.
+    /// O arquivo que iria para o iTerm roda aqui num shell com um `claude` de mentira.
     @Test func sessionOpensInTheFolderWithTheRequestAsOneArgument() async throws {
-        let home = try scratch(), bin = home.appendingPathComponent("bin"), cwd = home.path + "/it's aqui"
+        let home = try scratch(), cwd = home.path + "/it's aqui"
         defer { try? FileManager.default.removeItem(at: home) }
-        for folder in [bin.path, cwd] { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
-        let workspaces = #"{"result":{"worktrees":[{"path":"\#(cwd)"}]}}"#
-        try """
-        #!/bin/bash
-        if [ "$1" = worktree ]; then echo '\(workspaces.replacingOccurrences(of: "'", with: "'\\''"))'; exit 0; fi
-        while [ $# -gt 0 ]; do [ "$1" = --command ] && printf %s "$2" > "${0%/*}/comando"; shift; done
-        """.write(to: bin.appendingPathComponent("orca"), atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path + "/orca")
-        var sessions = SessionActions(shell: Shell(tools: Tools(searchPath: [bin.path])))
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        let kept = home.path + "/aberto", log = home.path + "/apps"
+        var sessions = SessionActions(shell: Shell())
         sessions.configDirs = { [] }
         sessions.openingTime = 0
-        sessions.launch = { app, _ in app == "Orca" }
+        sessions.launch = { app, file in
+            try? Data(app.utf8).write(to: URL(fileURLWithPath: log))
+            if let file { try? FileManager.default.copyItem(atPath: file, toPath: kept) }
+            return app == "iTerm"
+        }
         sessions.scripts = home.appendingPathComponent("pedidos dele")
         let request = "linha 1\n$(touch \(home.path)/invadiu) `id` \"aspas\" 'simples'\n- fim"
         let said = try await sessions.start(request, in: cwd, account: .init(configDir: home.path + "/.claude"))
-        #expect(said == "Abri no Orca, mas a conversa ainda não começou. Veja o que ele pede")
+        #expect(said == "Abri no iTerm, mas a conversa ainda não começou. Veja o que ele pede")
 
-        let command = try String(contentsOf: bin.appendingPathComponent("comando"), encoding: .utf8)
-        #expect(!command.contains("linha 1"))
+        let script = try String(contentsOfFile: kept, encoding: .utf8)
+        #expect(!script.contains("linha 1") && script.hasSuffix("cd \(SessionActions.quoted(cwd))\nexec /bin/zsh -il\n"))
+        // Sem os arquivos de configuração do usuário e sem ficar no shell do fim.
         let fake = "export CLAUDE_CONFIG_DIR=/outra\nclaude() { print -r -- \"$CLAUDE_CONFIG_DIR$PWD|$#|$1|$2|$3|$5\"; }\n"
-        let result = try await Shell().run(path: "/bin/zsh", ["-fc", fake + command])
+        let line = try #require(script.components(separatedBy: "/bin/zsh -ilc ").last?.components(separatedBy: "\ncd ").first)
+        let result = try await Shell().run(path: "/bin/zsh", ["-fc", fake + "eval " + line])
         #expect(result.trimmed == "\(cwd)|5|--permission-mode|plan|--session-id|\(request)")
         #expect(!FileManager.default.fileExists(atPath: home.path + "/invadiu"))
 
-        // Pasta dentro de um espaço maior: o terminal não pode parar no projeto em volta.
-        try FileManager.default.createDirectory(atPath: cwd + "/dentro", withIntermediateDirectories: true)
-        try await sessions.openTerminal(in: cwd + "/dentro")
-        #expect(try String(contentsOf: bin.appendingPathComponent("comando"), encoding: .utf8) == "cd " + SessionActions.quoted(cwd + "/dentro"))
+        // Sem o iTerm, vale o Terminal.
+        sessions.launch = { app, _ in app == "Terminal" }
+        #expect(try await sessions.start(request, in: cwd, account: .init(configDir: home.path + "/.claude")).hasPrefix("Abri no Terminal"))
+        sessions.launch = { _, _ in false }
+        await #expect(throws: ActionError("o terminal não abriu")) { try await sessions.openTerminal(in: cwd) }
     }
 
     @Test func sessionIsRefusedWhenTheBranchChangedUnderTheSheet() async throws {
@@ -84,13 +85,36 @@ import Testing
         let facts = try await box.facts(), work = try #require(await LooseWorkReader(shell: Shell()).read(box.worktree, base: nil))
         let shown = Worktree(path: box.worktree, repository: box.repo, branch: facts.branch, head: facts.head, state: .uncommitted, looseFiles: 1, ignoredFiles: [], processesInside: 0)
         try await box.git("switch", "-c", "outra", in: box.worktree)
-        // Sem `orca` nem Terminal: se a recusa falhar, nada abre.
+        // Sem terminal: se a recusa falhar, nada abre.
         var actions = Actions(shell: Shell(), history: History(directory: URL(fileURLWithPath: box.root + "/dados")))
         actions.sessions.launch = { _, _ in false }
         actions.sessions.configDirs = { [] }
         await #expect(throws: ActionError("a branch mudou, confira de novo")) {
             try await actions.perform(.mainline(shown, work, .init(configDir: box.root + "/.claude"), isAccountKnown: true), accepted: nil) { _ in }
         }
+    }
+
+    /// A lixeira da linha só pergunta ou explica. Nada sai do lugar sem a confirmação.
+    @MainActor @Test func trashInTheRowAsksOrExplains() async throws {
+        let box = try await GitSandbox()
+        let monitor = RondaMonitor(builder: SnapshotBuilder(roots: []), defaults: try testDefaults(), history: History(directory: URL(fileURLWithPath: box.root + "/dados")))
+        var shown = Worktree(path: box.worktree, repository: box.repo, branch: box.branch, state: .uncommitted, looseFiles: 1, ignoredFiles: [], processesInside: 0)
+        func present() {
+            monitor.present(Snapshot(
+                generatedAt: Date(), memory: SystemMemory(totalBytes: 1, usedBytes: 0, swapUsedBytes: 0, pressure: .normal),
+                projects: [Project(name: "repo", path: box.repo, sessions: [], stacks: [], worktrees: [shown])], repeatedCommands: [], orphans: [], warnings: []
+            ))
+        }
+        let id = Board.rowId(shown)
+        present()
+        monitor.trashFolder(on: id)
+        #expect(monitor.activities[id] == .confirming(shown.folderQuestion) && monitor.confirmTitle(id) == "Apagar")
+        monitor.dismiss(id)
+        shown.folderRefusal = WorktreeFacts.strayRefusal
+        present()
+        monitor.trashFolder(on: id)
+        #expect(monitor.activities[id] == .note("Não dá para apagar por aqui: " + WorktreeFacts.strayRefusal))
+        #expect(FileManager.default.fileExists(atPath: box.worktree))
     }
 
     @MainActor @Test func reviewReadsTheFolderAndAsksBeforeDiscarding() async throws {

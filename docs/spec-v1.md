@@ -86,7 +86,7 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - MCPs e filhos entram no peso da sessão que os abriu. O mesmo comando aberto por várias sessões aparece como duplicado.
 - Ociosidade: pelo estado e pela última atualização do arquivo da sessão. Para processos sem esse arquivo, sem consumo de CPU entre amostras.
 - Para o Codex, o estado vem da conversa que o processo mantém aberta em `~/.codex/sessions`: o último evento diz se o turno começou, terminou ou foi interrompido. Só o tipo do evento, o horário, o id e o nome são lidos. Esperando uma aprovação, ele aparece como ativo.
-- Órfão: processo do usuário com mais de 24 h, fora de qualquer sessão, que seja interpretador ou servidor conhecido (`node`, `python`, `bun`, `mysqld`, `llama-server`) ou tenha cwd dentro de um projeto. A v1 só lista, com "manter sempre" para silenciar. Encerrar órfão fica para depois.
+- Órfão: processo do usuário com mais de 24 h, fora de qualquer sessão, que seja interpretador ou servidor conhecido (`node`, `python`, `bun`, `mysqld`, `llama-server`) ou tenha cwd dentro de um projeto. A v1 só lista, com "Manter" para silenciar e "Listar" para voltar atrás. Encerrar órfão fica para depois.
 
 ### Máquina e apps
 
@@ -113,7 +113,7 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Estado | Regra | Ação |
 |---|---|---|
 | Morta | Teve commits próprios, o conteúdo já está na branch padrão, não há arquivo solto nem processo dentro dela | Apagar |
-| Estado desconhecido | HEAD destacado, rebase ou merge em andamento, worktree bloqueada (`git worktree lock`), submódulos baixados, pasta ausente, leitura do git que falhou, HEAD que mudou durante a leitura, trabalho escondido do `git status` (ver abaixo), repositório sem `origin` ou sem branch padrão detectável | Revisar |
+| Estado desconhecido | Rebase ou merge em andamento, worktree bloqueada (`git worktree lock`), submódulos baixados, pasta ausente, leitura do git que falhou, HEAD que mudou durante a leitura, trabalho escondido do `git status` (ver abaixo), commits antigos no histórico, repositório sem `origin` ou sem branch padrão detectável | Revisar |
 | Concluída com sessão aberta | Igual à morta, mas ainda há sessão ou processo com cwd nela | Encerrar e apagar |
 | Vazia | Nunca recebeu commit, não tem arquivo solto nem processo dentro (com processo, conta como viva) | Apagar. Nas primeiras 24 h aparece como "criada há pouco": o botão não ganha destaque e ela fica fora dos lotes |
 | Trabalho sem commit | Há arquivos soltos, com ou sem commits anteriores | Revisar |
@@ -122,13 +122,16 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - "Teve commits próprios" vem de um PR mergeado da branch ou, na falta dele, do reflog. "Vazia" exige que a ponta da branch seja ancestral da branch padrão (`git merge-base --is-ancestor`) e que não exista PR. Sem isso, uma worktree recém-criada pareceria morta, porque o conteúdo dela é igual ao da main.
 - "Conteúdo já está na branch padrão" não pode depender de `git branch --merged`, porque merge com squash não preserva os commits. A regra é: o merge simulado da branch na `origin/<padrão>` (`git merge-tree --write-tree`) termina com código 0 e produz a mesma árvore da `origin/<padrão>`. O código de saída é obrigatório, porque com conflito o comando também imprime uma árvore. Testado em repositório temporário em 29/12/2026: squash dá código 0 e árvore igual.
 - Se a main mexeu nos mesmos trechos depois do squash, o merge simulado dá conflito (código 1, também testado) e a worktree pareceria viva para sempre. Nesse caso vale o segundo sinal: PR mergeado na branch padrão, vindo do próprio repositório, cujo último commit (`headRefOid`) contém a ponta local da branch, ou seja, sem commits locais depois dele.
+- HEAD destacado segue as mesmas regras: com o commit na branch padrão, é morta. Nunca é vazia, porque sem branch não dá para saber se já teve commits, mas nas primeiras 24 h vale a mesma regra da vazia: "criada há pouco", sem destaque e fora dos lotes.
 - Terminal parado no prompt dentro da worktree não conta como uso, mesmo com o inshellisense no meio. Ele não é fechado: a pasta muda de lugar com ele e volta no desfazer.
 - O estado depende de `origin` atualizado. O app roda `git fetch` do repositório ao abrir o popover, no máximo uma vez a cada 10 minutos, e mostra a idade do último fetch quando passar disso.
 - Trabalho escondido do `git status`, encontrado nas revisões da fase 0 e coberto por teste. Qualquer um destes casos torna a worktree desconhecida:
   - arquivo editado com `--skip-worktree` ou `--assume-unchanged`;
   - outro repositório dentro da pasta, comum ou bare, em qualquer nível (menos os clones que SwiftPM e Xcode baixam sozinhos), ou alguma pasta que não pôde ser lida;
-  - commit que só existe no histórico do HEAD da worktree, fora de qualquer branch. Ele some quando o registro dela sai do repositório;
+  - commit que só existe no histórico do HEAD da worktree, fora de qualquer branch, inclusive o atual com HEAD destacado, que precisa de uma ref: histórico de branch expira. Ele some quando o registro dela sai do repositório;
   - submódulo baixado, ou desativado com histórico ainda na pasta git da worktree.
+- Commit que ficou para trás no histórico (por rebase, amend ou troca de branch) não impede: a worktree não é apagada em um clique, mas pode sair com pergunta. Antes de mover a pasta, a Ronda cria um commit de apoio em `refs/ronda/<id>` com esses commits, o atual quando nem branch nem a main o seguram e o que está preparado para commit. Sem isso o `git gc` apagaria tudo depois que o registro sai, o que foi reproduzido na revisão de 30/12/2026. Restaurar remove a ref; se a pasta não voltar, ela fica no repositório (`git for-each-ref refs/ronda`). Reconhecer versão antiga pelo título ou por `git cherry` foi descartado: um amend com mais conteúdo passaria por antigo.
+- Lugar seguro para um commit é branch, tag ou branch remota. Stash e `refs/original` não contam, porque somem sem aviso.
 - A busca por repositórios percorre a worktree inteira, então só roda quando ela seria dada como descartável.
 - O merge simulado grava objetos. Eles vão para uma pasta temporária (`GIT_OBJECT_DIRECTORY`), para a leitura não escrever no repositório.
 - Toda leitura de git usa `GIT_OPTIONAL_LOCKS=0`, para não disputar o `index.lock` com os agentes que estão trabalhando na worktree.
@@ -149,9 +152,9 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Ação | Como | Salvaguarda |
 |---|---|---|
 | Parar stack | `docker stop` nos containers do label | Mostra progresso; não remove containers nem volumes; desfazer sobe os mesmos containers |
-| Fechar sessão (na v1, "Hibernar") | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Ficam de fora o `claude daemon` e outras sessões. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` na mesma pasta e conta. Sessão ocupada, com comando aberto ou sem retomada pede confirmação. A que mantém outra em segundo plano não tem botão |
+| Fechar sessão (na v1, "Hibernar") | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Ficam de fora o `claude daemon` e outras sessões. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` numa aba do iTerm, na mesma pasta e conta. Sem o iTerm, abre no Terminal. Sessão ocupada, com comando aberto ou sem retomada pede confirmação. A que mantém outra em segundo plano não tem botão |
 | Apagar worktree morta ou vazia | Pasta para a Lixeira e registro retirado do git | Estado recalculado antes e conferido depois de mover; a branch continua existindo; arquivos ignorados pedem confirmação; desfazer restaura da Lixeira |
-| Apagar só a pasta | Na folha da worktree viva, ou da que não dá para comparar com a main, quando tudo nela está em commit na própria branch | Sempre pergunta. Recusa com arquivo solto, commit fora de branch, outro repositório dentro ou processo aberto. A pasta vai para a Lixeira e a branch guarda os commits; desfazer restaura |
+| Apagar só a pasta | Lixeira na linha de toda worktree que ainda tem trabalho, ao lado de "Revisar", e na folha quando não há arquivo solto | Sempre pergunta, dizendo quantos arquivos sem commit vão junto, onde ficam os commits, quantos commits antigos ficam guardados e o que há fora do git. Recusa, com o motivo, quando há commit que só existe nela, outro repositório dentro, submódulo, operação do git em andamento, conflito não resolvido, bloqueio ou processo aberto. Se o número de arquivos soltos mudou, pede para conferir de novo. A pasta vai para a Lixeira; desfazer restaura tudo, inclusive os arquivos soltos |
 | Fechar app | Pedido de saída igual ao ⌘Q, em app do Dock ou da barra de menu | Nunca força. App com sessão de agente dentro e app de barra de menu pedem confirmação. Serviço que outro programa mantém e app do macOS que o sistema reabre só explicam o motivo. Se ele continuar aberto, nada vai para o histórico. Desfazer abre de novo |
 | Encerrar o Docker | `docker desktop stop`, que espera os containers pararem | Sempre pergunta, com quantos containers param e quantos temporários são apagados. Relê os containers antes de agir e pergunta de novo se mudaram. Só no Docker Desktop. Desfazer abre o Docker de novo; as stacks, o usuário sobe |
 | Reiniciar o Docker | `docker desktop restart` e, em seguida, `docker start` nos containers que estavam no ar | Sempre pergunta. Confere se o comando fala com o Docker deste Mac, e se os containers ficaram no ar. Os temporários são apagados. Espera outra ação em curso no Docker. Parando no meio, o histórico permite subir os containers |
@@ -213,7 +216,7 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 
 1. "Revisar", na linha de toda worktree com trabalho pendente ou sem veredito, abre a folha dela. A que já está na main e ainda tem processo aberto continua com "Abrir".
 2. A folha compara o conteúdo de cada arquivo solto, sem IA: quantos já estão iguais na main, quantos se repetem em outra worktree do projeto e quantos só existem ali. Diz se a repetição está em commit ou também solta, porque a solta some se a outra pasta for limpa. Mostra também os commits fora da main.
-3. "Levar para a main com IA" abre uma sessão do Claude na worktree, no Orca ou no Terminal, em modo de plano e com esse diagnóstico como pedido. O plano é lido, ajustado e aprovado por lá. A Ronda não faz commit nem push.
+3. "Levar para a main com IA" abre uma sessão do Claude na worktree, numa aba do iTerm (ou no Terminal, sem ele), em modo de plano e com esse diagnóstico como pedido. O plano é lido, ajustado e aprovado por lá. A Ronda não faz commit nem push.
 4. A conta é a da última conversa na pasta ou no projeto, aparece na folha e pode ser trocada. Sem conversa anterior, a Ronda pergunta antes de abrir. Também pergunta se já há sessão aberta ali, e recusa se ela estiver trabalhando.
 5. Com o trabalho commitado e enviado, a worktree muda de estado sozinha na próxima varredura.
 
@@ -241,7 +244,7 @@ Não há opção de stash, que só esconderia o lixo.
 - "Dá para liberar até": o total do que está parado sem risco, com "Rever". Some quando não há nada. O "até" é porque o peso inclui memória comprimida ou em disco, e porque o Docker pode segurar a parte dele.
 - "Tarefa concluída" aparece em qualquer agrupamento. "Encerrar projeto" só na vista por projeto.
 - Lista: agrupada por projeto, provider (Claude, Codex, Grok, Docker, worktrees e máquina), tipo, ou sem grupo, e ordenada por memória, CPU, disco ou tempo parado. A escolha fica guardada. Por projeto, a máquina vem por último, porque o que dá para encerrar está nos projetos. Dela aparecem os 5 maiores. Nos outros agrupamentos aparecem os 8 maiores, ou 40 sem grupo, e o resto recolhe.
-- Todo grupo abre e fecha pelo título, e a escolha fica guardada. Recolhido, mostra o peso, a presença das sessões e um sinal âmbar se algo pede atenção.
+- Todo grupo abre e fecha pelo título, e a escolha fica guardada. Recolhido, mostra o peso, a presença das sessões e, por extenso, o que há nele: "3 para olhar" em âmbar, ou "2 podem sair" em menta.
 - Cada linha tem ícone do tipo, título, estado, uma ação e o valor da medida escolhida com barra proporcional. A linha que soma outras coisas abre para mostrar cada uma, com a ação dela.
 - Bolinha é presença, para saber se dá para fechar: menta com halo, há algo rodando agora; âmbar, aberta e sem nada rodando; anel cinza, sem uso há mais de 24 h. Vale para sessões, stacks e worktrees em uso. Sem como saber, não há bolinha.
 - Símbolo é veredito: visto em menta, pode sair; exclamação em âmbar, pede uma olhada.
@@ -254,12 +257,13 @@ Não há opção de stash, que só esconderia o lixo.
 - Conversa: fluxo único de mensagens, com cartões de ação dentro da conversa, sugestões de pergunta em um toque e campo de texto sempre visível. O rodapé do popover é o próprio campo de pergunta, com atalho ⌘K.
 - O popover tem a mesma altura em todas as telas. A janela da barra de menu não encolhe com o conteúdo, e a sobra ficava transparente.
 - Leitura que falhou acende um triângulo no topo. Passar o mouse, ou clicar, diz qual repositório e por quê.
+- Dica ao passar o mouse é desenhada pela própria Ronda, porque a do macOS não aparece de forma confiável num app que nunca vira o ativo. Com uma dica dentro da outra, vale a de dentro.
 - Tema fixo escuro, cores só via `Theme`. Tipografia do sistema, com a versão arredondada em títulos e números. Cantos bem arredondados, botões em pílula e ícones em círculo.
 
 ## Custo do próprio app
 
 - Com o popover aberto, processos e sessões atualizam a cada 2 s. O Docker tem cadência própria, porque `docker stats --no-stream` leva cerca de 2 s com 12 containers: o app mantém um `docker stats` contínuo enquanto o popover está aberto.
-- O app resolve o caminho absoluto de `docker`, `gh`, `claude`, `codex`, `orca` e `git` na inicialização, porque app gráfico não herda o PATH do terminal. Ferramenta ausente desliga só o recurso que depende dela.
+- O app resolve o caminho absoluto de `docker`, `gh`, `claude`, `codex` e `git` na inicialização, porque app gráfico não herda o PATH do terminal. Ferramenta ausente desliga só o recurso que depende dela.
 - Com o popover fechado, uma amostra leve por minuto para o ponto do ícone, sem `git` e sem `du`.
 - Varredura de worktrees ao abrir o popover, com cache.
 

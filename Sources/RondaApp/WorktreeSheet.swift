@@ -15,7 +15,7 @@ struct WorktreeHeader: View {
             .lineLimit(1)
             Spacer(minLength: 8)
         }
-        .help(review.worktree.path)
+        .hint(review.worktree.path)
         .padding(EdgeInsets(top: 11, leading: 10, bottom: 8, trailing: 14))
         .background { Button("") { monitor.closeReview() }.keyboardShortcut(.cancelAction).opacity(0).accessibilityHidden(true) }
     }
@@ -41,7 +41,7 @@ struct WorktreeSheet: View {
             case .failed: notice("Não deu para ler tudo", "Pode haver um conflito por resolver ou outro repositório dentro dela. Abra a pasta para ver de perto.")
             case .ready(let work):
                 if work.files.isEmpty, work.commits.isEmpty {
-                    work.base == nil ? notice("Nenhum arquivo solto", "Sem uma main remota conhecida, não há como saber se falta levar algum commit." + (review.worktree.isAllInBranch ? " Tudo está na branch, que continua mesmo sem a pasta." : "")) : notice("Nada pendente aqui", "Nenhum arquivo solto e nenhum commit fora da main.")
+                    work.base == nil ? notice("Nenhum arquivo solto", "Sem uma main remota conhecida, não há como saber se falta levar algum commit." + (review.worktree.folderRefusal == nil && review.worktree.branch != nil ? " Tudo está na branch, que continua mesmo sem a pasta." : "")) : notice("Nada pendente aqui", "Nenhum arquivo solto e nenhum commit fora da main.")
                 }
                 if !work.files.isEmpty { WhereItIs(work: work) }
                 if !work.commits.isEmpty { CommitList(titles: work.commits, base: work.base) }
@@ -138,7 +138,7 @@ private struct CommitList: View {
             SheetTitle(text: "Commits fora da main", count: titles.count)
             Card {
                 ForEach(Array(shown.enumerated()), id: \.offset) { _, title in
-                    Text(title).font(.system(size: 12.5)).lineLimit(1).truncationMode(.tail).help(title)
+                    Text(title).font(.system(size: 12.5)).lineLimit(1).truncationMode(.tail).hint(title)
                         .padding(.horizontal, 10).frame(height: 28)
                 }
                 if titles.count > 3 { Disclosure(title: isExpanded ? "Mostrar menos" : "Mais \(titles.count - 3)", isExpanded: $isExpanded) }
@@ -234,7 +234,7 @@ private struct FileRow: View {
         .buttonStyle(.plain)
         .disabled(file.kind == .deleted)
         .onHover { hovering = $0 && file.kind != .deleted }
-        .help(file.kind == .deleted ? file.path : file.path + "\nMostrar no Finder")
+        .hint(file.kind == .deleted ? file.path : file.path + "\nMostrar no Finder")
     }
 
     private var numbers: String? {
@@ -249,11 +249,12 @@ struct WorktreeActionBar: View {
     let review: Review
 
     private var hasWork: Bool { review.work.map { !$0.files.isEmpty || !$0.commits.isEmpty || $0.base == nil } ?? false }
-    /// Tudo em commit na própria branch: dá para apagar só a pasta.
-    private var canTrashFolder: Bool { !canDelete && review.worktree.isAllInBranch && review.work?.files.isEmpty == true }
+    /// Nenhum commit depende da pasta: dá para apagar só ela.
+    private var canTrashFolder: Bool { !canDelete && review.worktree.folderRefusal == nil && review.work?.files.isEmpty == true }
     /// Sem main remota não há para onde levar, então apagar a pasta vira a ação principal.
     private var hasNowhereToGo: Bool { canTrashFolder && review.work?.base == nil }
-    private static let folderHint = "Move a pasta para a Lixeira. Os commits continuam na branch, e dá para restaurar."
+    private var folderTitle: String { review.worktree.branch == nil ? "Apagar a pasta" : "Apagar a pasta e manter a branch" }
+    private static let folderHint = "Move a pasta para a Lixeira. Os commits continuam no repositório, e dá para restaurar."
     /// Sem nada pendente, a lista já oferece apagar.
     private var canDelete: Bool { review.work?.files.isEmpty == true && monitor.row(review.row)?.action?.effect == .end }
 
@@ -274,23 +275,23 @@ struct WorktreeActionBar: View {
                             monitor.act(on: row)
                         } label: { Label("Apagar worktree", systemImage: "trash").frame(maxWidth: .infinity) }
                             .buttonStyle(WideButtonStyle())
-                            .help("Move a pasta para a Lixeira. A branch continua e dá para restaurar.")
+                            .hint(Self.folderHint)
                     } else if hasNowhereToGo {
-                        Button { monitor.trashReviewedFolder() } label: { Label("Apagar a pasta e manter a branch", systemImage: "trash").frame(maxWidth: .infinity) }
+                        Button { monitor.trashReviewedFolder() } label: { Label(folderTitle, systemImage: "trash").frame(maxWidth: .infinity) }
                             .buttonStyle(WideButtonStyle())
-                            .help(Self.folderHint)
+                            .hint(Self.folderHint)
                     } else {
                         Button { monitor.takeReviewedToMain() } label: { Label("Levar para a main com IA", systemImage: "sparkles").frame(maxWidth: .infinity) }
                             .buttonStyle(WideButtonStyle())
                             .disabled(!hasWork)
-                            .help("Abre o Claude nesta pasta, em modo de plano e com este diagnóstico. Você aprova por lá.")
+                            .hint("Abre o Claude nesta pasta, em modo de plano e com este diagnóstico. Você aprova por lá.")
                     }
                     IconButton(symbol: "terminal", label: "Abrir no terminal") { monitor.openTerminal() }
                     IconButton(symbol: "folder", label: "Mostrar no Finder") { monitor.revealReviewed() }
                     if review.work?.files.isEmpty == false {
                         IconButton(symbol: "trash", label: "Descartar os arquivos", hint: "Descartar os arquivos. A Ronda guarda uma cópia para restaurar") { monitor.discardReviewed() }
                     } else if canTrashFolder, !hasNowhereToGo {
-                        IconButton(symbol: "trash", label: "Apagar a pasta e manter a branch", hint: "Apagar a pasta e manter a branch. " + Self.folderHint) { monitor.trashReviewedFolder() }
+                        IconButton(symbol: "trash", label: folderTitle, hint: folderTitle + ". " + Self.folderHint) { monitor.trashReviewedFolder() }
                     }
                 }
                 .disabled(isBusy)
@@ -319,7 +320,7 @@ struct WorktreeActionBar: View {
                 .contentShape(.rect)
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .help(review.isAccountKnown ? "Conta da última conversa neste projeto" : "Nenhuma conversa anterior neste projeto. Confira a conta")
+            .hint(review.isAccountKnown ? "Conta da última conversa neste projeto" : "Nenhuma conversa anterior neste projeto. Confira a conta")
             .accessibilityLabel("Conta")
             .accessibilityValue(review.account.name)
         }
@@ -345,7 +346,7 @@ private struct IconButton: View {
         .buttonStyle(.plain)
         .opacity(isEnabled ? 1 : 0.4)
         .onHover { hovering = $0 }
-        .help(hint ?? label)
+        .hint(hint ?? label)
         .accessibilityLabel(label)
     }
 }

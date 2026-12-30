@@ -4,7 +4,8 @@ import Foundation
 public struct TrashedWorktree: Codable, Sendable, Equatable {
     public var repository: String
     public var path: String
-    public var branch: String
+    /// `nil` quando ela estava sem branch.
+    public var branch: String?
     public var head: String
     /// Nome da pasta dela em `.git/worktrees`.
     public var registryName: String
@@ -14,6 +15,12 @@ public struct TrashedWorktree: Codable, Sendable, Equatable {
     public var trashedPath: String?
     /// Número da pasta no disco: outra com o mesmo nome pode ocupar o lugar dela na Lixeira.
     public var fileNumber: UInt64?
+    /// Arquivos sem commit que foram junto.
+    public var looseFiles: Int?
+    /// Ref que segura o que só ela tinha no git, para nada sumir numa limpeza do repositório.
+    public var keeper: String?
+    /// Commits que nenhuma branch segura depois que ela sai.
+    public var oldCommits: [String]?
 }
 
 struct WorktreeActions: Sendable {
@@ -48,19 +55,24 @@ struct WorktreeActions: Sendable {
         return try await plan(shown, facts)
     }
 
-    /// O mesmo para a pasta cujo trabalho não está na main, ou não dá para saber, mas está inteiro na branch dela.
+    /// O mesmo para a pasta que ainda tem trabalho. Os commits precisam existir fora dela, e os arquivos soltos vão junto para a Lixeira.
     func checkFolder(_ shown: Worktree, accepted: String?) async throws -> TrashedWorktree {
         guard let entry = await entry(shown) else { throw ActionError("a worktree não está mais no repositório") }
         try await ensureNobodyInside(shown.path)
         let reader = WorktreeFactsReader(shell: shell), facts = await reader.read(entry, base: await reader.baseBranch(of: shown.repository), processesInside: 0)
-        guard facts.isAllInBranch else { throw ActionError(Self.reason(WorktreeClassifier.classify(facts), facts)) }
+        if let refusal = facts.folderRefusal { throw ActionError(refusal) }
+        guard facts.looseFiles == shown.looseFiles else { throw ActionError("agora tem " + Format.count(facts.looseFiles ?? 0, "arquivo solto", "arquivos soltos") + ", confira de novo") }
         // A leitura só procura isto quando a worktree já está na main.
         switch await reader.containsRepository(shown.path) {
         case .none: throw ActionError("não foi possível ler todas as pastas")
         case .some(true): throw ActionError("tem outro repositório ou worktree dentro")
         case .some(false): break
         }
-        guard shown.folderQuestion == accepted else { throw ActionError(shown.folderQuestion, needsConfirmation: true) }
+        // A pergunta é refeita com a leitura de agora: o que segurava os commits pode ter mudado desde a tela.
+        var current = shown
+        current.isInBase = facts.isInBase
+        current.oldCommits = facts.oldCommits.count
+        guard current.folderQuestion == accepted else { throw ActionError(current.folderQuestion, needsConfirmation: true) }
         return try await plan(shown, facts)
     }
 
@@ -73,13 +85,15 @@ struct WorktreeActions: Sendable {
     }
 
     private func plan(_ shown: Worktree, _ facts: WorktreeFacts) async throws -> TrashedWorktree {
-        guard let branch = facts.branch, let head = facts.head, branch == shown.branch, head == shown.head else { throw ActionError("a branch mudou, confira de novo") }
+        guard let head = facts.head, facts.branch == shown.branch, head == shown.head else { throw ActionError("a branch mudou, confira de novo") }
         guard Set(facts.ignoredFiles).isSubset(of: shown.ignoredFiles) else { throw ActionError("há arquivos ignorados novos, confira de novo") }
         guard let directory = try? await shell.git(["rev-parse", "--absolute-git-dir"], in: shown.path), directory.ok else { throw ActionError("não foi possível ler o git") }
+        // Já na branch padrão, o commit atual não depende dela.
+        let lone = facts.branch == nil && facts.headIsAncestorOfBase != true ? [head] : []
         return TrashedWorktree(
-            repository: shown.repository, path: shown.path, branch: branch, head: head,
+            repository: shown.repository, path: shown.path, branch: facts.branch, head: head,
             registryName: (directory.trimmed as NSString).lastPathComponent, registryBackup: registries.appendingPathComponent(UUID().uuidString).path,
-            fileNumber: Self.fileNumber(shown.path)
+            fileNumber: Self.fileNumber(shown.path), looseFiles: facts.looseFiles, oldCommits: lone + facts.oldCommits
         )
     }
 
@@ -105,8 +119,13 @@ struct WorktreeActions: Sendable {
             try manager.createDirectory(at: registries, withIntermediateDirectories: true)
             try manager.copyItem(atPath: registry, toPath: plan.registryBackup)
         } catch { throw NothingChanged(message: "não foi possível guardar os dados para restaurar") }
+        do { plan.keeper = try await keep(plan) } catch {
+            try? manager.removeItem(atPath: plan.registryBackup)
+            throw NothingChanged(message: (error as? ActionError)?.message ?? "não foi possível guardar os commits")
+        }
         let place: String
         do { place = try moveToTrash(plan.path) } catch {
+            await release(plan)
             try? manager.removeItem(atPath: plan.registryBackup)
             throw NothingChanged(message: "não foi possível mover para a Lixeira")
         }
@@ -127,6 +146,7 @@ struct WorktreeActions: Sendable {
                 } catch { throw ActionError(message + ". A pasta voltou, mas sem o registro no git. Use Restaurar no histórico") }
             }
             try? manager.removeItem(atPath: plan.registryBackup)
+            await release(plan)
             throw NothingChanged(message: message)
         }
         // Retirado à mão porque o `git worktree remove` apagaria a pasta, com os ignorados, se ela tivesse reaparecido no
@@ -136,17 +156,15 @@ struct WorktreeActions: Sendable {
     }
 
     private func verify(_ plan: TrashedWorktree, at path: String) async throws {
-        guard let status = try? await shell.git(["status", "--porcelain=v1", "-z", "--untracked-files=normal"], in: path, timeout: 30), status.ok else {
-            throw ActionError("não foi possível ler o git")
-        }
-        guard status.stdout.isEmpty, try await isAt(plan, path) else { throw ActionError("ela mudou agora há pouco, confira de novo") }
+        guard let status = await WorktreeFactsReader(shell: shell).readStatus(path) else { throw ActionError("não foi possível ler o git") }
+        guard status.loose == plan.looseFiles ?? 0, try await isAt(plan, path) else { throw ActionError("ela mudou agora há pouco, confira de novo") }
         if let program = await openProgram(path, patience: 0) { throw ActionError("um processo acabou de abrir nela: \(program)") }
     }
 
     /// Mesma branch e mesmo commit de quando a ação foi decidida.
     private func isAt(_ item: TrashedWorktree, _ path: String) async throws -> Bool {
         guard let head = try? await shell.git(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"], in: path), head.ok else { return false }
-        return head.text.split(whereSeparator: \.isNewline).map(String.init) == [item.head, "refs/heads/" + item.branch]
+        return head.text.split(whereSeparator: \.isNewline).map(String.init) == [item.head, item.branch.map { "refs/heads/" + $0 } ?? "HEAD"]
     }
 
     /// Quem está com a pasta de trabalho dentro dela, ou `nil`. Um `git` de passagem ganha `patience` segundos para sair.
@@ -217,6 +235,34 @@ struct WorktreeActions: Sendable {
         try? Data("gitdir: \(folder)/\(id)\n".utf8).write(to: URL(fileURLWithPath: item.path + "/.git"))
         guard try await isAt(item, item.path) else { throw ActionError("a pasta voltou, mas o git não a reconheceu") }
         try? manager.removeItem(atPath: item.registryBackup)
+        // O índice de um `git add -N` aponta para o arquivo vazio, que o commit de apoio não segura.
+        _ = try? await shell.git(["hash-object", "-w", "--stdin"], in: item.repository, input: Data())
+        // Com o registro de volta, o histórico e o índice dela seguram tudo de novo.
+        await release(item)
+    }
+
+    /// Um commit de apoio com o que só a worktree segurava: os commits que ficaram para trás, o atual quando não há
+    /// branch e o que estava preparado para commit. Sem ele, o `git gc` apagaria isso depois que o registro sai.
+    private func keep(_ plan: TrashedWorktree) async throws -> String? {
+        let hasIndex = (plan.looseFiles ?? 0) > 0, commits = plan.oldCommits ?? []
+        let parents = hasIndex && !commits.contains(plan.head) ? [plan.head] + commits : commits
+        guard !parents.isEmpty else { return nil }
+        func git(_ arguments: [String]) async throws -> String {
+            guard let result = try? await shell.git(["-c", "user.name=Ronda", "-c", "user.email=ronda@localhost"] + arguments, in: plan.path), result.ok else {
+                throw ActionError("não foi possível guardar os commits e o que está preparado para commit")
+            }
+            return result.trimmed
+        }
+        let tree = hasIndex ? try await git(["write-tree"]) : plan.head + "^{tree}"
+        let commit = try await git(["commit-tree", tree, "-m", "Ronda: guardado de " + plan.path] + parents.flatMap { ["-p", $0] })
+        let ref = "refs/ronda/" + UUID().uuidString.lowercased()
+        _ = try await git(["update-ref", ref, commit])
+        return ref
+    }
+
+    private func release(_ item: TrashedWorktree) async {
+        guard let keeper = item.keeper, keeper.hasPrefix("refs/ronda/") else { return }
+        _ = try? await shell.git(["update-ref", "-d", keeper], in: item.repository)
     }
 
     /// A branch precisa estar como ficou. Se foi apagada e o commit ainda existe, ela é recriada.
@@ -224,15 +270,19 @@ struct WorktreeActions: Sendable {
         guard let list = try? await shell.git(["worktree", "list", "--porcelain", "-z"], in: item.repository), list.ok else { throw ActionError("não foi possível ler o repositório") }
         let entries = WorktreeCollector.parseList(list.text)
         guard !entries.contains(where: { $0.branch != item.branch && Self.isSame($0.path, item.path) }) else { throw ActionError("o git já registra outra worktree no lugar dela") }
-        guard !entries.contains(where: { $0.branch == item.branch && !Self.isSame($0.path, item.path) }) else {
-            throw ActionError("a branch \(item.branch) está aberta em outra pasta")
+        guard let branch = item.branch else {
+            guard let commit = try? await shell.git(["cat-file", "-e", item.head + "^{commit}"], in: item.repository), commit.ok else { throw ActionError("o commit em que ela estava não existe mais") }
+            return
         }
-        let tip = try? await shell.git(["rev-parse", "--verify", "--quiet", "refs/heads/" + item.branch], in: item.repository)
+        guard !entries.contains(where: { $0.branch == branch && !Self.isSame($0.path, item.path) }) else {
+            throw ActionError("a branch \(branch) está aberta em outra pasta")
+        }
+        let tip = try? await shell.git(["rev-parse", "--verify", "--quiet", "refs/heads/" + branch], in: item.repository)
         guard let tip, !tip.timedOut else { throw ActionError("não foi possível ler o repositório") }
         if tip.ok {
-            guard tip.trimmed == item.head else { throw ActionError("a branch \(item.branch) mudou depois" + (isBack ? "" : ". A pasta continua na Lixeira")) }
+            guard tip.trimmed == item.head else { throw ActionError("a branch \(branch) mudou depois" + (isBack ? "" : ". A pasta continua na Lixeira")) }
         } else {
-            guard let made = try? await shell.git(["branch", "--no-track", item.branch, item.head], in: item.repository), made.ok else { throw ActionError("a branch \(item.branch) não existe mais") }
+            guard let made = try? await shell.git(["branch", "--no-track", branch, item.head], in: item.repository), made.ok else { throw ActionError("a branch \(branch) não existe mais") }
         }
     }
 
@@ -246,7 +296,7 @@ struct WorktreeActions: Sendable {
     /// O registro é mesmo desta worktree: mesmo caminho e mesma branch.
     private func isRegistered(_ registry: String, _ item: TrashedWorktree) -> Bool {
         func line(_ name: String) -> String? { (try? String(contentsOfFile: registry + "/" + name, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard let link = line("gitdir"), line("HEAD") == "ref: refs/heads/" + item.branch else { return false }
+        guard let link = line("gitdir"), line("HEAD") == item.branch.map({ "ref: refs/heads/" + $0 }) ?? item.head else { return false }
         return Self.isSame((link as NSString).deletingLastPathComponent, item.path)
     }
 

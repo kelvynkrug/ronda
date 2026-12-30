@@ -119,7 +119,7 @@ public struct WorktreeCollector: Sendable {
                         diskBytes: facts.missing ? nil : await disk.size(of: entry.path), lastFetch: lastFetch,
                         idleTerminals: terminals.filter { PathMatch.contains(entry.path, $0) }.count, pullRequest: facts.mergedPullRequest,
                         createdAt: (try? FileManager.default.attributesOfItem(atPath: entry.path + "/.git"))?[.creationDate] as? Date,
-                        isAllInBranch: facts.isAllInBranch
+                        isInBase: facts.isInBase, oldCommits: facts.oldCommits.count, folderRefusal: facts.folderRefusal
                     )
                 }
             }

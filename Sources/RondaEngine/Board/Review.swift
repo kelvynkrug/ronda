@@ -18,7 +18,7 @@ public struct Review: Sendable, Equatable {
     public var row: String { Board.rowId(worktree) }
     /// Onde aparece o andamento das ações da folha.
     public var activity: String { "folha|\(worktree.path)" }
-    public var title: String { worktree.branch ?? (worktree.path as NSString).lastPathComponent }
+    public var title: String { worktree.title }
     public var project: String { (worktree.repository as NSString).lastPathComponent }
     public var work: LooseWork? { if case .ready(let work) = reading { work } else { nil } }
 }

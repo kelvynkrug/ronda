@@ -18,6 +18,7 @@ import SwiftUI
         Task {
             while !states, monitor.board == nil { try? await Task.sleep(for: .milliseconds(100)) }
             if !states { try? await Task.sleep(for: .seconds(option("--espera").flatMap(Double.init) ?? 4)) }
+            if CommandLine.arguments.contains("--recolhido") { for group in monitor.board?.groups ?? [] { monitor.setExpanded(group.id, false) } }
             // Abre as linhas feitas de outras, como a do Docker.
             if CommandLine.arguments.contains("--partes") { for id in ["docker|aberto", "segundo-plano"] { monitor.setExpanded(id, true) } }
             // Só abre a conferência: nada é executado.
@@ -30,6 +31,10 @@ import SwiftUI
             }
             // Aciona a linha pelo título, só quando a ação dela é uma explicação.
             if let title = option("--ver"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title }), case .explain? = row.action?.effect { monitor.act(on: row.id) }
+            // Só mostra a pergunta da lixeira, ou por que ela recusa.
+            if let title = option("--lixeira"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title || $0.id.hasSuffix(title) }) { monitor.trashFolder(on: row.id) }
+            // Desenha uma dica como se o mouse estivesse no ponto.
+            if let text = option("--dica-texto") { HintCenter.shared.show(text, at: CGPoint(x: option("--x").flatMap(Double.init) ?? 200, y: option("--y").flatMap(Double.init) ?? 200)) }
             // Só abre a folha. `--descartar` e `--apagar-pasta` mostram a pergunta, sem confirmar.
             if let title = option("--folha"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title || $0.id.hasSuffix(title) }), row.action?.effect == .review {
                 monitor.act(on: row.id)

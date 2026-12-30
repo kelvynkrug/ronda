@@ -42,7 +42,7 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         #expect(board.groups[0].rows.map(\.tone) == [.live, .attention, .safe, .attention])
         #expect(board.groups[0].quietSummary == "2 sessões (1 ativa) e 2 worktrees sem pendência, 1 sem veredito" && board.groups[0].presence == .online)
         #expect(board.groups[0].rows[0].detail == "1 container · no ar há 1 min")
-        #expect(board.groups[0].rows[3].detail == "sem commit · 2 arquivos soltos")
+        #expect(board.groups[0].rows[3].detail == "2 arquivos sem commit")
     }
 
     /// O que o usuário olha para saber se pode fechar.
@@ -78,7 +78,7 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         let key = Board.keepKey(of: Board(snapshot([], orphans: [orphan(1, "/p/a")])).orphans[0])
         let board = Board(snapshot([], orphans: [orphan(99, "/p/a"), orphan(5, "/p/b")]), keeping: [key])
         #expect(board.orphans[0].detail == "no ar há 2 d · p/b")
-        #expect(board.kept.count == 1 && board.orphans.map(\.id) == ["5|worker|/p/b|"])
+        #expect(board.kept.map(\.tone) == [.quiet] && board.orphans.map(\.id) == ["5|worker|/p/b|"])
     }
 
     /// Processos diferentes com o mesmo nome curto na mesma pasta: manter um não esconde o outro.
@@ -180,6 +180,36 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         let project = Project(name: "p", path: "/p", sessions: sessions, stacks: [], worktrees: worktrees)
         let memory = SystemMemory(totalBytes: 1, usedBytes: 1, swapUsedBytes: 0, pressure: .normal)
         return Board(Snapshot(generatedAt: now, memory: memory, projects: sessions.isEmpty && worktrees.isEmpty ? [] : [project], repeatedCommands: [], orphans: [], warnings: []), holding: holding, previous: previous)
+    }
+
+    @Test func worktreeWithWorkOffersTheTrashWithAQuestion() {
+        var one = Worktree(path: "/p/repo/docs/repo", repository: "/p/repo", state: .uncommitted, looseFiles: 2, ignoredFiles: ["dist/", "a/dist/", ".vite/", "docs/specs/"], processesInside: 0, isInBase: true)
+        #expect(one.title == "docs/repo" && one.ignoredSummary == "docs/specs/, dist/, a/dist/ e mais 1")
+        #expect(one.folderQuestion.hasPrefix("Mover a pasta para a Lixeira? 2 arquivos sem commit vão junto") && !one.folderQuestion.contains("branch"))
+        func removal(_ worktree: Worktree) -> Board.Action? { board([], [worktree]).groups[0].rows.first?.removal ?? board([], [worktree]).groups[0].quiet.first?.removal }
+        #expect(removal(one)?.effect == .end)
+        one.folderRefusal = WorktreeFacts.strayRefusal
+        guard case .explain? = removal(one)?.effect else { Issue.record("deveria explicar"); return }
+        one.state = .dead
+        #expect(removal(one) == nil)
+    }
+
+    @Test func collapsedGroupSaysWhatItHolds() {
+        func tree(_ name: String, _ state: WorktreeState) -> Worktree { Worktree(path: "/w/" + name, repository: "/p", branch: name, state: state, looseFiles: state == .uncommitted ? 1 : 0, ignoredFiles: [], processesInside: 0) }
+        func notice(_ trees: [Worktree]) -> String? { board([], trees).groups[0].notice.map { "\($0.text)|\($0.isSafe)" } }
+        #expect(notice([tree("a", .alive)]) == nil)
+        #expect(notice([tree("a", .dead), tree("b", .dead)]) == "2 podem sair|true")
+        #expect(notice([tree("a", .dead), tree("b", .uncommitted), tree("c", .alive)]) == "2 para olhar|false")
+    }
+
+    /// Sem branch, a worktree recém-criada está no commit da main e pareceria pronta para sair.
+    @Test func newDetachedWorktreeIsNotLeftover() {
+        var one = Worktree(path: "/w/a", repository: "/p", state: .dead, looseFiles: 0, ignoredFiles: [], processesInside: 0)
+        one.createdAt = now.addingTimeInterval(-60)
+        let row = board([], [one]).groups[0].quiet[0]
+        #expect(row.detail == "criada há pouco · na main" && row.action?.isRecommended == false && !one.isLeftover(at: now))
+        one.createdAt = now.addingTimeInterval(-2 * 86400)
+        #expect(one.isLeftover(at: now))
     }
 
     @Test func onlySafeActionsAreRecommendedAndRiskAsksFirst() throws {

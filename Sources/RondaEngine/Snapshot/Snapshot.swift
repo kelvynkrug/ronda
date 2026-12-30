@@ -117,17 +117,37 @@ public struct Worktree: Codable, Sendable, Equatable {
     public var idleTerminals = 0
     public var pullRequest: MergedPullRequest?
     public var createdAt: Date?
-    /// Sem nada fora de commit, então a pasta pode sair e o trabalho fica na branch.
-    public var isAllInBranch = false
+    /// Os commits dela já estão na branch padrão.
+    public var isInBase = false
+    /// Commits que ficaram para trás e só o histórico dela segura.
+    public var oldCommits = 0
+    /// Por que a pasta não pode ir para a Lixeira. `nil` quando pode, com confirmação.
+    public var folderRefusal: String?
+
+    /// Sem branch vale o nome da pasta, que pode ser o mesmo do repositório.
+    public var title: String {
+        let name = (path as NSString).lastPathComponent
+        return branch ?? (name == (repository as NSString).lastPathComponent ? path.split(separator: "/").suffix(2).joined(separator: "/") : name)
+    }
 
     /// Pergunta antes de apagar a pasta de um trabalho que não chegou à main.
     var folderQuestion: String {
-        "Mover a pasta para a Lixeira? Os commits ficam na branch \(branch ?? ""): não a apague antes de levá-los para a main." + (ignoredSummary.map { " Vão junto arquivos fora do git: \($0)." } ?? "")
+        [
+            "Mover a pasta para a Lixeira?",
+            looseFiles == 0 ? nil : Format.count(looseFiles, "arquivo sem commit vai junto", "arquivos sem commit vão junto") + " e só dá para recuperar enquanto a Lixeira não for esvaziada.",
+            isInBase ? nil : branch.map { "Os commits ficam na branch \($0): não a apague antes de levá-los para a main." } ?? "Os commits continuam no repositório.",
+            oldCommits == 0 ? nil : Format.count(oldCommits, "commit antigo, fora de qualquer branch, fica guardado", "commits antigos, fora de qualquer branch, ficam guardados") + " no repositório.",
+            ignoredSummary.map { "Vão junto arquivos fora do git: \($0)." },
+        ].compactMap(\.self).joined(separator: " ")
     }
 
     /// Arquivos ignorados não estão no git: depois de esvaziar a Lixeira, não há outra cópia.
     var ignoredSummary: String? {
         guard !ignoredFiles.isEmpty else { return nil }
+        // Primeiro o que pode ser trabalho: resultado de build e de teste se refaz.
+        let generated: Set = ["dist", "dist-e2e", "build", "out", "coverage", ".vite", "test-results", "playwright-report", ".temp", ".branches", "target"]
+        func isGenerated(_ path: String) -> Bool { path.split(separator: "/").contains { generated.contains(String($0)) } }
+        let ignoredFiles = ignoredFiles.filter { !isGenerated($0) } + ignoredFiles.filter(isGenerated)
         return ignoredFiles.prefix(3).joined(separator: ", ") + (ignoredFiles.count > 3 ? " e mais \(ignoredFiles.count - 3)" : "")
     }
 }

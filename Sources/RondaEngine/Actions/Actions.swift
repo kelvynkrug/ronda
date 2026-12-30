@@ -6,6 +6,10 @@ enum ActionTarget: Sendable, Equatable {
     case session(AgentSession)
     case worktree(Worktree)
     case app(MachineApp)
+    case restartDocker(MachineApp)
+    case background(BackgroundItem)
+    /// Apagar só a pasta de uma worktree cujo trabalho está em commit na própria branch, mesmo fora da main.
+    case folder(Worktree)
     /// Descartar os arquivos soltos, como estavam na folha.
     case files(Worktree, LooseWork)
     /// Abrir uma sessão que leva o trabalho para a main.
@@ -19,11 +23,13 @@ struct Actions: Sendable {
     var sessions: SessionActions
     let worktrees: WorktreeActions
     var apps: AppActions
+    var background: BackgroundActions
 
     init(shell: Shell = Shell(), history: History, worktrees: WorktreeActions? = nil, pullRequests: PullRequests? = nil) {
         self.history = history
         stacks = StackActions(shell: shell)
         apps = AppActions(shell: shell)
+        background = BackgroundActions(shell: shell)
         sessions = SessionActions(shell: shell, scripts: history.directory.appendingPathComponent("retomar"))
         self.worktrees = worktrees ?? WorktreeActions(shell: shell, registries: history.directory.appendingPathComponent("worktrees"), pullRequests: pullRequests)
     }
@@ -53,9 +59,10 @@ struct Actions: Sendable {
             return try await record(HistoryEntry(title: current.name ?? "Sessão", detail: detail, undo: ticket.map(Undo.resumeSession) ?? .none)) { _ in
                 try await sessions.close(current)
             }
-        case .worktree(let shown):
+        case .worktree(let shown), .folder(let shown):
             await progress("Conferindo de novo")
-            let plan = try await worktrees.check(shown)
+            let plan: TrashedWorktree
+            if case .folder = target { plan = try await worktrees.checkFolder(shown, accepted: accepted) } else { plan = try await worktrees.check(shown) }
             let title = shown.branch ?? (shown.path as NSString).lastPathComponent
             return try await record(HistoryEntry(title: title, detail: "Na Lixeira · branch mantida", undo: .restoreWorktree(plan))) { save in
                 await progress("Movendo para a Lixeira")
@@ -87,6 +94,24 @@ struct Actions: Sendable {
             await progress(current.isDocker ? "Parando os containers e o Docker" : "Pedindo para sair")
             return try await record(HistoryEntry(title: shown.name, detail: (shown.isDocker ? "Docker encerrado" : "App fechado") + " · liberou até \(Format.size(shown.memoryBytes))", undo: .openApp(path: shown.path))) { _ in
                 try await apps.quit(current)
+            }
+        case .restartDocker(let shown):
+            let current = try await apps.check(shown, accepted: accepted, restarting: true), containers = current.lastingContainers
+            // Se parar no meio, o histórico permite subir os containers.
+            let entry = HistoryEntry(title: "Docker", detail: "Docker reiniciado", undo: containers.isEmpty ? .none : .startStack(containers: containers))
+            return try await record(entry) { save in
+                try await apps.restartDocker(containers, progress: progress)
+                try await save(.none)
+            }
+        case .background(let shown):
+            let current = try background.check(shown, accepted: accepted)
+            var undo = Undo.none
+            if case .simulator(let udid) = current.kind { undo = .bootSimulator(udid: udid) }
+            await progress(undo == .none ? "Pedindo para sair" : "Desligando")
+            return try await record(HistoryEntry(title: current.name, detail: (undo == .none ? "Encerrado" : "Simulador desligado") + " · liberou até \(Format.size(current.memoryBytes))", undo: .none)) { save in
+                try await background.end(current)
+                // Só depois de desligar: antes disso não há o que ligar de novo.
+                if undo != .none { try await save(undo) }
             }
         }
     }
@@ -124,6 +149,7 @@ struct Actions: Sendable {
         case .restoreWorktree(let trashed): try await worktrees.restore(trashed); return "Worktree restaurada"
         case .restoreFiles(let item): try await worktrees.putBack(item); return Format.count(item.count, "arquivo", "arquivos") + " de volta"
         case .openApp(let path): try await apps.open(path); return "App aberto de novo"
+        case .bootSimulator(let udid): try await background.boot(udid); return "Simulador ligado de novo"
         case .none: throw ActionError("esta ação não tem volta")
         }
     }
@@ -179,7 +205,9 @@ extension Snapshot {
     /// O item por trás da linha.
     func target(of row: Board.Row) -> ActionTarget? {
         if row.id == Board.dockerId { return dockerApp.map(ActionTarget.app) }
+        if row.id == Board.dockerMemoryId { return dockerApp.map(ActionTarget.restartDocker) }
         if let app = apps.first(where: { Board.rowId($0) == row.id }) { return .app(app) }
+        if let item = background.items.first(where: { Board.rowId($0) == row.id }) { return .background(item) }
         for project in projects {
             if let stack = project.stacks.first(where: { Board.rowId($0) == row.id }) { return .stack(stack) }
             if let session = project.sessions.first(where: { Board.rowId($0) == row.id }) { return .session(session) }

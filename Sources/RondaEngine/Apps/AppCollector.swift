@@ -24,6 +24,8 @@ public struct MachineApp: Codable, Sendable, Equatable {
     public var containers = 0
     /// Criados com `--rm`: somem ao parar.
     public var temporaryContainers = 0
+    /// Os outros, na ordem em que subiram.
+    var lastingContainers: [String] = []
 
     var isDocker: Bool { (path as NSString).lastPathComponent == "Docker.app" }
 
@@ -37,6 +39,12 @@ public struct MachineApp: Codable, Sendable, Equatable {
             hostedSessions == 0 ? nil : "Pode encerrar junto " + Format.count(hostedSessions, "sessão de agente aberta", "sessões de agente abertas") + " nele",
         ].compactMap(\.self)
         return risks.isEmpty ? nil : risks.joined(separator: ". ")
+    }
+
+    /// Só para o Docker.
+    var restartingWarning: String {
+        let lost = temporaryContainers == 0 ? "" : ", menos " + Format.count(temporaryContainers, "temporário, que será apagado", "temporários, que serão apagados")
+        return containers == 0 ? "O Docker fecha e abre de novo. Reiniciar?" : "\(Format.count(containers, "container para e sobe", "containers param e sobem")) de novo\(lost). Quem depende deles espera enquanto isso. Reiniciar mesmo assim?"
     }
 
     var quittingWarning: String? { quittingRisk.map { $0 + (isDocker ? ". Encerrar mesmo assim?" : ". Sair mesmo assim?") } }
@@ -53,6 +61,7 @@ public struct MachineApp: Codable, Sendable, Equatable {
         guard containers.allSatisfy({ $0.startedAt != nil }) else { return nil }
         var app = self
         (app.containers, app.temporaryContainers) = (containers.count, containers.filter(\.isTemporary).count)
+        app.lastingContainers = containers.filter { !$0.isTemporary }.sorted { ($0.startedAt ?? .distantPast, $0.name) < ($1.startedAt ?? .distantPast, $1.name) }.map(\.id)
         return app
     }
 
@@ -64,7 +73,8 @@ public struct Background: Codable, Sendable, Equatable {
     public var memoryBytes: UInt64 = 0
     public var cpuPercent: Double?
     public var processCount = 0
-    public var largest: [String] = []
+    public var items: [BackgroundItem] = []
+    public var asideBytes: UInt64 = 0
 }
 
 /// O que o macOS diz sobre um aplicativo aberto.
@@ -103,7 +113,8 @@ enum AppCollector {
     /// Cada processo conta para um dono só. `excluded` são os que já pesam em sessões e órfãos.
     static func collect(
         processes: [ProcessSample], excluded: Set<Int32>, sessions: [AgentSession], running: [RunningApp],
-        shares: [Int32: Double] = [:], own: Int32 = getpid(), responsible: (Int32) -> Int32 = Self.responsible
+        shares: [Int32: Double] = [:], own: Int32 = getpid(), responsible: (Int32) -> Int32 = Self.responsible,
+        parent: (Int32) -> Int32? = ProcessCollector.parent
     ) -> Result {
         let tree = ProcessTree(processes), byPath = Dictionary(running.map { ($0.path, $0) }, uniquingKeysWith: { a, b in a.isRegular ? a : b })
         /// App do Dock que mora dentro de outro, como o Simulator no Xcode, responde por si.
@@ -119,7 +130,10 @@ enum AppCollector {
             return nil
         }
         var members: [String: [ProcessSample]] = [:], rest: [ProcessSample] = []
+        // Antes dos pacotes: até os apps dentro do aparelho pertencem ao simulador.
+        let simulated = Set(processes.filter { ($0.path as NSString).lastPathComponent == "launchd_sim" }.flatMap { tree.subtree(of: $0.pid).map(\.pid) })
         for process in processes where !excluded.contains(process.pid) {
+            if simulated.contains(process.pid) { rest.append(process); continue }
             // O responsável liga ao app o que o launchd abriu por ele, como abas do navegador e a VM do Docker.
             let owner = tree.byPid[responsible(process.pid)] ?? process
             if let bundle = ([owner, process] + tree.ancestors(of: process.pid)).lazy.compactMap({ item in inner(item.path) ?? bundlePath(item.path) }).first {
@@ -158,8 +172,8 @@ enum AppCollector {
                 }
             }
         }
-        result.background = weigh(rest)
-        result.background.largest = largest(rest)
+        let anchors = Set(running.map(\.pid)).subtracting(simulated).union(sessions.map(\.pid))
+        result.background = BackgroundCollector.collect(rest, tree: tree, own: own, shares: shares, anchors: anchors, parent: parent)
         return result
     }
 

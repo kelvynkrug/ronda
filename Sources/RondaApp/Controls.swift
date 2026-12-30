@@ -131,8 +131,10 @@ struct SectionHeader<Accessory: View>: View {
     let title: String
     var weight = ""
     var isExpanded = true
-    /// Ponto âmbar para o que está recolhido e pede uma olhada.
+    /// Sinal âmbar para o que está recolhido e pede uma olhada.
     var needsAttention = false
+    /// Se há sessão trabalhando ou em pausa no que está recolhido.
+    var presence: Board.Row.Presence?
     var toggle: () -> Void
     /// Só aparece com o mouse no título, mas o VoiceOver o encontra sempre.
     @ViewBuilder var accessory: Accessory
@@ -143,13 +145,14 @@ struct SectionHeader<Accessory: View>: View {
             Button(action: toggle) {
                 HStack(spacing: 8) {
                     Text(title).font(Theme.rounded(13.5)).foregroundStyle(Theme.texto).lineLimit(1).truncationMode(.middle)
-                    if needsAttention { Circle().fill(Theme.ambar).frame(width: 6, height: 6) }
+                    if let presence { PresenceDot(presence: presence) }
+                    if needsAttention { VerdictMark(symbol: "exclamationmark", color: Theme.ambar) }
                     Spacer(minLength: 0)
                 }
                 .frame(height: 30)
                 .contentShape(.rect)
             }
-            .accessibilityValue((isExpanded ? "aberto" : "fechado") + (needsAttention ? ", pede atenção" : ""))
+            .accessibilityValue((isExpanded ? "aberto" : "fechado") + (presence == .online ? ", com sessão ativa" : "") + (needsAttention ? ", pede atenção" : ""))
             .accessibilityAddTraits(.isHeader)
             accessory.opacity(hovering ? 1 : 0.001)
             Button(action: toggle) {

@@ -67,6 +67,7 @@ private extension HistoryEntry {
         case .restoreWorktree: "arrow.triangle.branch"
         case .restoreFiles: "doc.on.doc"
         case .openApp: "macwindow"
+        case .bootSimulator: "iphone"
         case .resumeSession, .none: "terminal"
         }
     }

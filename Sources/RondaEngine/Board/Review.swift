@@ -11,6 +11,8 @@ public struct Review: Sendable, Equatable {
     public var account: ClaudeAccount
     /// Há conversa desta conta na pasta ou no projeto, ou o usuário a escolheu.
     public var isAccountKnown: Bool
+    /// A pasta saiu do lugar, e a folha só mostra o retorno.
+    public var isGone = false
 
     /// Linha dela na lista.
     public var row: String { Board.rowId(worktree) }

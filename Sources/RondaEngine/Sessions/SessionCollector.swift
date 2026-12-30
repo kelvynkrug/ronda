@@ -100,7 +100,7 @@ public enum SessionCollector {
         public var ownedPids: Set<Int32>
     }
 
-    public static func collect(processes: [ProcessSample], files: [SessionFile], shares: [Int32: Double] = [:], own: Int32? = nil, parent: (Int32) -> Int32? = ProcessCollector.parent) -> Result {
+    public static func collect(processes: [ProcessSample], files: [SessionFile], shares: [Int32: Double] = [:], own: Int32? = nil, parent: (Int32) -> Int32? = ProcessCollector.parent, codex: (ProcessSample) -> CodexConversation? = CodexConversation.read) -> Result {
         let tree = ProcessTree(processes)
         var fileByPid: [Int32: SessionFile] = [:]
         for file in files {
@@ -130,14 +130,15 @@ public enum SessionCollector {
                 let bytes = tree.subtree(of: child.pid, excluding: rootPids).reduce(0) { $0 + $1.memoryBytes }
                 copies[child.arguments, default: []].append((process.pid, child, bytes))
             }
+            let conversation = item.agent == .codex && file == nil ? codex(process) : nil
             return AgentSession(
                 pid: process.pid, agent: item.agent, cwd: process.cwd ?? file?.cwd, startedAt: process.startedAt,
                 memoryBytes: members.reduce(0) { $0 + $1.memoryBytes }, processCount: members.count,
                 cpuSeconds: members.reduce(0) { $0 + $1.cpuSeconds },
                 cpuPercent: shares[process.pid] == nil ? nil : members.reduce(0) { $0 + (shares[$1.pid] ?? 0) },
                 host: host(of: process, in: tree, parent),
-                sessionId: file?.sessionId, name: file?.name, kind: file?.kind, status: file?.status,
-                lastActivity: file?.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }, configDir: file?.configDir,
+                sessionId: file?.sessionId, name: file?.name ?? conversation?.name, kind: file?.kind, status: file?.status ?? conversation.map { $0.isWorking ? "busy" : "idle" },
+                lastActivity: file?.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? conversation?.lastActivity, configDir: file?.configDir,
                 jobId: file?.jobId, isResumable: file?.hasTranscript ?? false, projectDirectory: file?.cwd,
                 backgroundSession: dependent.map { fileByPid[$0.pid]?.name ?? "pid \($0.pid)" },
                 openCommands: tree.children(of: process.pid).filter { !rootPids.contains($0.pid) && ProcessNames.shells.contains($0.invokedName) }.count

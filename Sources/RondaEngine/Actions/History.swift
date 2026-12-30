@@ -24,7 +24,7 @@ public struct HistoryEntry: Codable, Sendable, Equatable, Identifiable {
         case .restoreWorktree(let item): (item.repository as NSString).lastPathComponent
         case .restoreFiles(let item): (item.repository as NSString).lastPathComponent
         case .resumeSession(let ticket): (ticket.cwd as NSString).lastPathComponent
-        case .startStack, .openApp, .none: nil
+        case .startStack, .openApp, .bootSimulator, .none: nil
         }
     }
 
@@ -38,6 +38,7 @@ public enum Undo: Codable, Sendable, Equatable {
     case restoreWorktree(TrashedWorktree)
     case restoreFiles(DiscardedWork)
     case openApp(path: String)
+    case bootSimulator(udid: String)
     case none
 
     var progress: String {
@@ -46,6 +47,7 @@ public enum Undo: Codable, Sendable, Equatable {
         case .resumeSession: "Abrindo a conversa"
         case .restoreWorktree, .restoreFiles: "Trazendo de volta"
         case .openApp: "Abrindo"
+        case .bootSimulator: "Ligando"
         case .none: ""
         }
     }
@@ -56,6 +58,7 @@ public enum Undo: Codable, Sendable, Equatable {
         case .resumeSession: "Retomar"
         case .restoreWorktree, .restoreFiles: "Restaurar"
         case .openApp: "Abrir de novo"
+        case .bootSimulator: "Ligar de novo"
         case .none: nil
         }
     }
@@ -167,7 +170,7 @@ public actor History {
                 guard let fd = try? acquireLock(item.folder + "/acao.lock", waiting: false) else { continue }
                 defer { releaseLock(fd) }
                 try? trash(URL(fileURLWithPath: item.folder))
-            case .startStack, .resumeSession, .openApp, .none: break
+            case .startStack, .resumeSession, .openApp, .bootSimulator, .none: break
             }
         }
     }

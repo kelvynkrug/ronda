@@ -36,6 +36,11 @@ struct WorktreeFacts: Sendable, Equatable {
     /// Só o PR que contém a ponta local, ou seja, sem commit local depois dele.
     var mergedPullRequest: MergedPullRequest?
     var processesInside = 0
+
+    /// Tudo o que ela tem está em commit na própria branch, que continua no repositório mesmo sem a pasta.
+    var isAllInBranch: Bool {
+        !missing && !locked && !detached && operationInProgress == nil && hasSubmodules == false && looseFiles == 0 && doubt == nil && branch != nil && head != nil
+    }
 }
 
 enum WorktreeClassifier {

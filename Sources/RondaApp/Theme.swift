@@ -2,7 +2,8 @@ import RondaEngine
 import SwiftUI
 
 /// Identidade da Ronda: grafite com verde-menta e âmbar. Toda cor do app sai daqui.
-/// Cor sempre quer dizer estado: menta pode sair, âmbar pede uma olhada, coral falhou. O resto é neutro.
+/// Cor sempre quer dizer estado. Em bolinha, presença: menta ativa, âmbar em pausa, anel cinza fora de uso.
+/// Em símbolo, botão ou texto, veredito: menta pode sair, âmbar pede uma olhada, coral falhou. O resto é neutro.
 enum Theme {
     static let largura: CGFloat = 440
 

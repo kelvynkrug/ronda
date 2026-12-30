@@ -39,18 +39,40 @@ struct WorktreeActions: Sendable {
 
     /// Lê a worktree do zero, sem confiar no que está na tela. `closing` são as sessões e stacks que vão sair antes dela.
     @discardableResult func check(_ shown: Worktree, closing: (sessions: [AgentSession], stacks: [DockerStack]) = ([], [])) async throws -> TrashedWorktree {
-        guard let list = try? await shell.git(["worktree", "list", "--porcelain", "-z"], in: shown.repository), list.ok,
-              let entry = WorktreeCollector.parseList(list.text).dropFirst().first(where: { Self.isSame($0.path, shown.path) }) else {
-            throw ActionError("a worktree não está mais no repositório")
-        }
+        guard let entry = await entry(shown) else { throw ActionError("a worktree não está mais no repositório") }
         try await ensureNobodyInside(shown.path, closing: closing)
-
-        var current = entry
-        current.path = shown.path
         let reader = WorktreeFactsReader(shell: shell, pullRequests: pullRequests)
-        let facts = await reader.read(current, base: await reader.baseBranch(of: shown.repository), processesInside: 0)
+        let facts = await reader.read(entry, base: await reader.baseBranch(of: shown.repository), processesInside: 0)
         let verdict = WorktreeClassifier.classify(facts)
         guard verdict.state.isDisposable else { throw ActionError(Self.reason(verdict, facts)) }
+        return try await plan(shown, facts)
+    }
+
+    /// O mesmo para a pasta cujo trabalho não está na main, ou não dá para saber, mas está inteiro na branch dela.
+    func checkFolder(_ shown: Worktree, accepted: String?) async throws -> TrashedWorktree {
+        guard let entry = await entry(shown) else { throw ActionError("a worktree não está mais no repositório") }
+        try await ensureNobodyInside(shown.path)
+        let reader = WorktreeFactsReader(shell: shell), facts = await reader.read(entry, base: await reader.baseBranch(of: shown.repository), processesInside: 0)
+        guard facts.isAllInBranch else { throw ActionError(Self.reason(WorktreeClassifier.classify(facts), facts)) }
+        // A leitura só procura isto quando a worktree já está na main.
+        switch await reader.containsRepository(shown.path) {
+        case .none: throw ActionError("não foi possível ler todas as pastas")
+        case .some(true): throw ActionError("tem outro repositório ou worktree dentro")
+        case .some(false): break
+        }
+        guard shown.folderQuestion == accepted else { throw ActionError(shown.folderQuestion, needsConfirmation: true) }
+        return try await plan(shown, facts)
+    }
+
+    private func entry(_ shown: Worktree) async -> WorktreeEntry? {
+        guard let list = try? await shell.git(["worktree", "list", "--porcelain", "-z"], in: shown.repository), list.ok else { return nil }
+        // A primeira é a pasta principal do repositório.
+        var entry = WorktreeCollector.parseList(list.text).dropFirst().first { Self.isSame($0.path, shown.path) }
+        entry?.path = shown.path
+        return entry
+    }
+
+    private func plan(_ shown: Worktree, _ facts: WorktreeFacts) async throws -> TrashedWorktree {
         guard let branch = facts.branch, let head = facts.head, branch == shown.branch, head == shown.head else { throw ActionError("a branch mudou, confira de novo") }
         guard Set(facts.ignoredFiles).isSubset(of: shown.ignoredFiles) else { throw ActionError("há arquivos ignorados novos, confira de novo") }
         guard let directory = try? await shell.git(["rev-parse", "--absolute-git-dir"], in: shown.path), directory.ok else { throw ActionError("não foi possível ler o git") }

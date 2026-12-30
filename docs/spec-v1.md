@@ -85,6 +85,7 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - Para o Claude, o arquivo `sessions/<pid>.json` dentro da pasta de configuração traz ID da sessão, cwd, nome, tipo (`interactive` ou `bg`), estado (`idle`, `busy`, `shell`, `waiting`) e momento da última atualização. O formato não é contrato público: todos os campos são lidos como opcionais, e processo sem arquivo aparece como sessão sem detalhes (hoje são 13 arquivos para 14 processos). As chamadas `claude -p` do próprio Ronda ficam fora da lista. Verificado em 29/12/2026. Há uma pasta de configuração por conta (`CLAUDE_CONFIG_DIR`), e o app lê todas as que estiverem configuradas.
 - MCPs e filhos entram no peso da sessão que os abriu. O mesmo comando aberto por várias sessões aparece como duplicado.
 - Ociosidade: pelo estado e pela última atualização do arquivo da sessão. Para processos sem esse arquivo, sem consumo de CPU entre amostras.
+- Para o Codex, o estado vem da conversa que o processo mantém aberta em `~/.codex/sessions`: o último evento diz se o turno começou, terminou ou foi interrompido. Só o tipo do evento, o horário, o id e o nome são lidos. Esperando uma aprovação, ele aparece como ativo.
 - Órfão: processo do usuário com mais de 24 h, fora de qualquer sessão, que seja interpretador ou servidor conhecido (`node`, `python`, `bun`, `mysqld`, `llama-server`) ou tenha cwd dentro de um projeto. A v1 só lista, com "manter sempre" para silenciar. Encerrar órfão fica para depois.
 
 ### Máquina e apps
@@ -93,8 +94,9 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - GPU: ocupação que o driver informa pelo IOKit. O macOS não a separa por programa.
 - Disco: espaço livre na conta do Finder, que inclui o que o sistema apaga sozinho. Lido a cada 30 s.
 - Cada processo conta para um dono só. O dono vem de `responsibility_get_pid_responsible_for_pid`, a mesma informação do Monitor de Atividade. Não é API pública: se sumir, vale a relação de pai e filho.
-- O que pertence a sessão ou órfão não entra no peso do app. App fora do Dock só aparece a partir de 100 MB. O que não tem app vai para a linha "Segundo plano", que só soma processos do usuário.
-- A máquina virtual do Docker segura memória além dos containers (medido em 30/12/2026: 15 GB reservados para 6 GB em uso). A diferença ganha linha própria, com "Encerrar" para o Docker inteiro.
+- O que pertence a sessão ou órfão não entra no peso do app. App fora do Dock só aparece a partir de 100 MB. O que não tem app vai para a linha "Segundo plano".
+- "Segundo plano" abre em programas e simuladores ligados, cada um com a ação dele. O mesmo programa rodando em duas pastas vira dois itens, com o nome da pasta na linha e na pergunta. Ficam fora da conta, só citados no rodapé: processos do macOS, extensões que ele reabre sozinho, terminais e o que está aberto neles, o que um app ou uma sessão abriu, e tudo o que sustenta um terminal, uma sessão ou um app. O `login` de cada terminal é do sistema e não aparece na leitura, então a subida até quem o abriu passa por ele. Sem isso, o programa que segura todos os terminais do Orca parecia vazio.
+- A máquina virtual do Docker segura memória além dos containers (medido em 30/12/2026: 15 GB reservados para 6 GB em uso). A diferença ganha linha própria, que abre em: cada stack, a memória guardada, com "Reiniciar", e o Docker inteiro, com "Encerrar".
 
 ### Docker
 
@@ -111,11 +113,11 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Estado | Regra | Ação |
 |---|---|---|
 | Morta | Teve commits próprios, o conteúdo já está na branch padrão, não há arquivo solto nem processo dentro dela | Apagar |
-| Estado desconhecido | HEAD destacado, rebase ou merge em andamento, worktree bloqueada (`git worktree lock`), submódulos baixados, pasta ausente, leitura do git que falhou, HEAD que mudou durante a leitura, trabalho escondido do `git status` (ver abaixo), repositório sem `origin` ou sem branch padrão detectável | Nenhuma |
+| Estado desconhecido | HEAD destacado, rebase ou merge em andamento, worktree bloqueada (`git worktree lock`), submódulos baixados, pasta ausente, leitura do git que falhou, HEAD que mudou durante a leitura, trabalho escondido do `git status` (ver abaixo), repositório sem `origin` ou sem branch padrão detectável | Revisar |
 | Concluída com sessão aberta | Igual à morta, mas ainda há sessão ou processo com cwd nela | Encerrar e apagar |
 | Vazia | Nunca recebeu commit, não tem arquivo solto nem processo dentro (com processo, conta como viva) | Apagar. Nas primeiras 24 h aparece como "criada há pouco": o botão não ganha destaque e ela fica fora dos lotes |
 | Trabalho sem commit | Há arquivos soltos, com ou sem commits anteriores | Revisar |
-| Viva | Tem commits que ainda não estão na branch padrão | Nenhuma |
+| Viva | Tem commits que ainda não estão na branch padrão | Revisar |
 
 - "Teve commits próprios" vem de um PR mergeado da branch ou, na falta dele, do reflog. "Vazia" exige que a ponta da branch seja ancestral da branch padrão (`git merge-base --is-ancestor`) e que não exista PR. Sem isso, uma worktree recém-criada pareceria morta, porque o conteúdo dela é igual ao da main.
 - "Conteúdo já está na branch padrão" não pode depender de `git branch --merged`, porque merge com squash não preserva os commits. A regra é: o merge simulado da branch na `origin/<padrão>` (`git merge-tree --write-tree`) termina com código 0 e produz a mesma árvore da `origin/<padrão>`. O código de saída é obrigatório, porque com conflito o comando também imprime uma árvore. Testado em repositório temporário em 29/12/2026: squash dá código 0 e árvore igual.
@@ -149,8 +151,12 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Parar stack | `docker stop` nos containers do label | Mostra progresso; não remove containers nem volumes; desfazer sobe os mesmos containers |
 | Hibernar sessão | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Ficam de fora o `claude daemon` e outras sessões. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` na mesma pasta e conta. Sessão ocupada, com comando aberto ou sem retomada pede confirmação. A que mantém outra em segundo plano não tem botão |
 | Apagar worktree morta ou vazia | Pasta para a Lixeira e registro retirado do git | Estado recalculado antes e conferido depois de mover; a branch continua existindo; arquivos ignorados pedem confirmação; desfazer restaura da Lixeira |
+| Apagar só a pasta | Na folha da worktree viva, ou da que não dá para comparar com a main, quando tudo nela está em commit na própria branch | Sempre pergunta. Recusa com arquivo solto, commit fora de branch, outro repositório dentro ou processo aberto. A pasta vai para a Lixeira e a branch guarda os commits; desfazer restaura |
 | Fechar app | Pedido de saída igual ao ⌘Q, em app do Dock ou da barra de menu | Nunca força. App com sessão de agente dentro e app de barra de menu pedem confirmação. Serviço que outro programa mantém e app do macOS que o sistema reabre só explicam o motivo. Se ele continuar aberto, nada vai para o histórico. Desfazer abre de novo |
 | Encerrar o Docker | `docker desktop stop`, que espera os containers pararem | Sempre pergunta, com quantos containers param e quantos temporários são apagados. Relê os containers antes de agir e pergunta de novo se mudaram. Só no Docker Desktop. Desfazer abre o Docker de novo; as stacks, o usuário sobe |
+| Reiniciar o Docker | `docker desktop restart` e, em seguida, `docker start` nos containers que estavam no ar | Sempre pergunta. Confere se o comando fala com o Docker deste Mac, e se os containers ficaram no ar. Os temporários são apagados. Espera outra ação em curso no Docker. Parando no meio, o histórico permite subir os containers |
+| Encerrar programa em segundo plano | Pedido de saída quando é um app, TERM nos outros | Sempre pergunta, com o número de processos. Nunca força. Avisa se o macOS o abrir de novo |
+| Desligar simulador | `simctl shutdown` | Sempre pergunta. Desfazer liga de novo |
 | Liberar o que está parado | Sessões sem uso há mais de 24 h, stacks no ar há mais de 24 h em projeto sem nenhuma sessão ativa nesse tempo e sem CPU relevante, e worktrees já na main ou vazias há mais de 24 h, de todos os projetos | Mostra a lista antes, e o usuário desmarca o que quiser. O que voltou a ser usado sai da lista antes de rodar. O que tem risco fica de fora, com o motivo |
 | Encerrar projeto | As três primeiras para o projeto | Também mostra a lista e deixa desmarcar. Pula worktrees vivas, com trabalho sem commit e de estado desconhecido, e lista o que pulou |
 
@@ -235,9 +241,11 @@ Não há opção de stash, que só esconderia o lixo.
 - "Dá para liberar até": o total do que está parado sem risco, com "Rever". Some quando não há nada. O "até" é porque o peso inclui memória comprimida ou em disco, e porque o Docker pode segurar a parte dele.
 - "Tarefa concluída" aparece em qualquer agrupamento. "Encerrar projeto" só na vista por projeto.
 - Lista: agrupada por projeto, provider (Claude, Codex, Grok, Docker, worktrees e máquina), tipo, ou sem grupo, e ordenada por memória, CPU, disco ou tempo parado. A escolha fica guardada. Por projeto, a máquina vem por último, porque o que dá para encerrar está nos projetos. Dela aparecem os 5 maiores. Nos outros agrupamentos aparecem os 8 maiores, ou 40 sem grupo, e o resto recolhe.
-- Todo grupo abre e fecha pelo título, e a escolha fica guardada. Recolhido, mostra o peso e um ponto âmbar se algo pede atenção.
-- Cada linha tem ícone do tipo, título, estado com ponto colorido, uma ação e o valor da medida escolhida com barra proporcional.
-- Cor quer dizer estado, e só isso: menta pode sair, âmbar pede uma olhada, coral falhou. Ícones, barras e títulos são neutros. A menta aparece também na marca e no que é da IA (faísca e campo de pergunta).
+- Todo grupo abre e fecha pelo título, e a escolha fica guardada. Recolhido, mostra o peso, a presença das sessões e um sinal âmbar se algo pede atenção.
+- Cada linha tem ícone do tipo, título, estado, uma ação e o valor da medida escolhida com barra proporcional. A linha que soma outras coisas abre para mostrar cada uma, com a ação dela.
+- Bolinha é presença, para saber se dá para fechar: menta com halo, há algo rodando agora; âmbar, aberta e sem nada rodando; anel cinza, sem uso há mais de 24 h. Vale para sessões, stacks e worktrees em uso. Sem como saber, não há bolinha.
+- Símbolo é veredito: visto em menta, pode sair; exclamação em âmbar, pede uma olhada.
+- Cor quer dizer estado, e só isso. No que não é bolinha, menta pode sair, âmbar pede uma olhada, coral falhou. Ícones, barras e títulos são neutros. A menta aparece também na marca e no que é da IA (faísca e campo de pergunta).
 - Toda linha tem botão. Onde não há o que encerrar com segurança, ele explica ("Ver") ou mostra a pasta no Finder ("Abrir"). Esses dois nunca são sugeridos pela IA.
 - "MCPs repetidos" fica recolhido e só informa: cada sessão abre a própria cópia, e encerrar uma tiraria a ferramenta da sessão que a usa.
 - Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em cinza. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.

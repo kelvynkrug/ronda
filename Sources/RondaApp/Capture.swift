@@ -18,6 +18,8 @@ import SwiftUI
         Task {
             while !states, monitor.board == nil { try? await Task.sleep(for: .milliseconds(100)) }
             if !states { try? await Task.sleep(for: .seconds(option("--espera").flatMap(Double.init) ?? 4)) }
+            // Abre as linhas feitas de outras, como a do Docker.
+            if CommandLine.arguments.contains("--partes") { for id in ["docker|aberto", "segundo-plano"] { monitor.setExpanded(id, true) } }
             // Só abre a conferência: nada é executado.
             if CommandLine.arguments.contains("--liberar"), let sweep = monitor.board?.sweep { monitor.start(sweep) }
             // Pergunta de verdade à IA, com os dados desta máquina.
@@ -28,13 +30,14 @@ import SwiftUI
             }
             // Aciona a linha pelo título, só quando a ação dela é uma explicação.
             if let title = option("--ver"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title }), case .explain? = row.action?.effect { monitor.act(on: row.id) }
-            // Só abre a folha. `--descartar` mostra a pergunta, sem confirmar.
-            if let title = option("--folha"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title }), row.action?.effect == .review {
+            // Só abre a folha. `--descartar` e `--apagar-pasta` mostram a pergunta, sem confirmar.
+            if let title = option("--folha"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title || $0.id.hasSuffix(title) }), row.action?.effect == .review {
                 monitor.act(on: row.id)
                 while monitor.review?.reading == .loading { try? await Task.sleep(for: .milliseconds(50)) }
                 if CommandLine.arguments.contains("--descartar") { monitor.discardReviewed() }
+                if CommandLine.arguments.contains("--apagar-pasta") { monitor.trashReviewedFolder() }
             }
-            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: expanded ? 2600 : 760, showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init)))
+            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init)))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host

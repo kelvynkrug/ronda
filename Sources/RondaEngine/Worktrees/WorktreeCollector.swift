@@ -118,7 +118,8 @@ public struct WorktreeCollector: Sendable {
                         ignoredFiles: facts.ignoredFiles, processesInside: inside,
                         diskBytes: facts.missing ? nil : await disk.size(of: entry.path), lastFetch: lastFetch,
                         idleTerminals: terminals.filter { PathMatch.contains(entry.path, $0) }.count, pullRequest: facts.mergedPullRequest,
-                        createdAt: (try? FileManager.default.attributesOfItem(atPath: entry.path + "/.git"))?[.creationDate] as? Date
+                        createdAt: (try? FileManager.default.attributesOfItem(atPath: entry.path + "/.git"))?[.creationDate] as? Date,
+                        isAllInBranch: facts.isAllInBranch
                     )
                 }
             }

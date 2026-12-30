@@ -191,6 +191,7 @@ public final class RondaMonitor {
         case .explain(let text): return finish(.note(text), on: id, after: 60)
         case .reveal(let path): return reveal(path) ? () : finish(.failed("a pasta não existe mais"), on: id)
         case .review: return review(id)
+        case .open: return
         case .end: break
         }
         guard let target = snapshot.target(of: row) else { return finish(.failed("o item não existe mais"), on: id) }
@@ -251,6 +252,12 @@ public final class RondaMonitor {
         ask(work.discardQuestion, .files(review.worktree, work), on: review.activity)
     }
 
+    /// Apaga só a pasta. O trabalho fica na branch.
+    public func trashReviewedFolder() {
+        guard let review, activities[review.activity]?.isBusy != true else { return }
+        ask(review.worktree.folderQuestion, .folder(review.worktree), on: review.activity)
+    }
+
     public func takeReviewedToMain() {
         guard let review, let work = review.work else { return }
         perform(.mainline(review.worktree, work, review.account, isAccountKnown: review.isAccountKnown), accepted: nil, on: review.activity)
@@ -260,6 +267,7 @@ public final class RondaMonitor {
     public func confirmTitle(_ id: String) -> String? {
         switch questions[id]?.target {
         case .files: "Descartar"
+        case .folder: "Apagar"
         case .mainline: "Abrir"
         default: nil
         }
@@ -284,7 +292,10 @@ public final class RondaMonitor {
 
     private func followReview() {
         guard let review else { return }
-        if let fresh = worktree(review.row) { self.review?.worktree = fresh } else if !FileManager.default.fileExists(atPath: review.worktree.path) { closeReview() }
+        let exists = FileManager.default.fileExists(atPath: review.worktree.path)
+        self.review?.isGone = !exists
+        // Com um retorno na tela, como o de restaurar, a folha espera ele sair.
+        if let fresh = worktree(review.row) { self.review?.worktree = fresh } else if !exists, activities[review.activity] == nil { closeReview() }
     }
 
     private func readReview() {
@@ -383,7 +394,20 @@ public final class RondaMonitor {
     }
 
     /// O item já está numa ação própria ou num lote em andamento.
-    private func isBusy(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) }
+    private func isBusy(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) || clashesWithDocker(id) }
+
+    private var isDockerBusy: Bool { [Board.dockerId, Board.dockerMemoryId].contains { activities[$0]?.isBusy == true } }
+
+    /// Reiniciar o Docker sobe o que estava no ar no começo. Uma stack parada no meio disso voltaria, então um espera o outro.
+    private func clashesWithDocker(_ id: String) -> Bool {
+        let whole = [Board.dockerId, Board.dockerMemoryId]
+        func isStack(_ id: String) -> Bool { id.hasPrefix("stack|") }
+        // Sem o Docker respondendo não há como ver se uma stack usa a pasta, e ela voltaria com a pasta na Lixeira.
+        if id.hasPrefix("worktree|") { return isDockerBusy }
+        guard whole.contains(id) || isStack(id) else { return false }
+        let others = activities.filter { $0.value.isBusy }.map(\.key) + batches.values.filter { $0.phase == .running }.flatMap(\.covered)
+        return others.contains { $0 != id && (whole.contains($0) || (whole.contains(id) && isStack($0))) }
+    }
 
     private func isInRunningBatch(_ id: String) -> Bool { batches.values.contains { $0.phase == .running && $0.covered.contains(id) } }
 
@@ -413,12 +437,16 @@ public final class RondaMonitor {
     private func perform(_ target: ActionTarget, accepted: String?, on id: String) {
         guard activities[id]?.isBusy != true else { return }
         guard !isInRunningBatch(id) else { return finish(.failed("já está em andamento"), on: id) }
+        var isTrashingFolder: Bool { if case .folder = target { true } else { false } }
+        guard !clashesWithDocker(id), !(isTrashingFolder && isDockerBusy) else { return finish(.failed("há outra ação em curso no Docker, espere ela terminar"), on: id) }
         show(.running("Conferindo"), on: id)
         Task {
             do {
                 let entry = try await actions.perform(target, accepted: accepted) { await self.show(.running($0), on: id) }
                 settled[id] = entry.id
                 finish(.done(entry.detail, undo: entry.undo == .none ? nil : entry), on: id)
+                // Reiniciar não deixa o que desfazer, mas troca tudo o que se sabia dos containers.
+                if case .restartDocker = target { await readDocker() }
                 await reload(entry.undo)
             } catch let error as ActionError where error.needsConfirmation {
                 ask(error.message, target, on: id)
@@ -461,7 +489,7 @@ public final class RondaMonitor {
         switch changed {
         case .startStack: await readDocker()
         case .openApp(let path) where path.hasSuffix("/Docker.app"): await readDocker()
-        case .resumeSession, .openApp, .some(.none): break
+        case .resumeSession, .openApp, .bootSimulator, .some(.none): break
         case .restoreWorktree, .restoreFiles, nil: await scanWorktrees()
         }
         await sample()

@@ -15,7 +15,7 @@ struct GroupView: View {
         if !group.title.isEmpty {
             SectionHeader(
                 title: group.title, weight: group.weight(board.arrangement.order), isExpanded: isExpanded,
-                needsAttention: !isExpanded && group.needsAttention, toggle: { monitor.setExpanded(group.id, !isExpanded) }
+                needsAttention: !isExpanded && group.needsAttention, presence: isExpanded ? nil : group.presence, toggle: { monitor.setExpanded(group.id, !isExpanded) }
             ) {
                 if let closing = group.closing, !closing.isActive {
                     CircleButton(symbol: "power", label: "Encerrar projeto \(group.title)", hint: "Encerrar projeto: \(closing.note) sem perda. Mostra a lista antes.") { monitor.start(closing) }
@@ -37,10 +37,11 @@ struct GroupView: View {
         }
     }
 
-    private func row(_ row: Board.Row) -> some View {
+    @ViewBuilder private func row(_ row: Board.Row) -> some View {
         ActionRow(
             monitor: monitor, row: row,
             value: row.value(board.arrangement.order), share: board.share(of: row)
         )
+        if row.action?.effect == .open, monitor.isExpanded(row.id, default: false) { RowParts(monitor: monitor, board: board, row: row) }
     }
 }

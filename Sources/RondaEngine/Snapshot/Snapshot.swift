@@ -117,6 +117,13 @@ public struct Worktree: Codable, Sendable, Equatable {
     public var idleTerminals = 0
     public var pullRequest: MergedPullRequest?
     public var createdAt: Date?
+    /// Sem nada fora de commit, então a pasta pode sair e o trabalho fica na branch.
+    public var isAllInBranch = false
+
+    /// Pergunta antes de apagar a pasta de um trabalho que não chegou à main.
+    var folderQuestion: String {
+        "Mover a pasta para a Lixeira? Os commits ficam na branch \(branch ?? ""): não a apague antes de levá-los para a main." + (ignoredSummary.map { " Vão junto arquivos fora do git: \($0)." } ?? "")
+    }
 
     /// Arquivos ignorados não estão no git: depois de esvaziar a Lixeira, não há outra cópia.
     var ignoredSummary: String? {

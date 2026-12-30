@@ -12,7 +12,7 @@ struct ActionRow: View {
     var body: some View {
         if let activity = monitor.activities[row.id] {
             ActivityRow(
-                activity: activity, icon: row.kind.icon, title: row.title, confirmTitle: row.action?.title ?? "Seguir",
+                activity: activity, icon: row.kind.icon, title: row.title, confirmTitle: monitor.confirmTitle(row.id) ?? row.action?.title ?? "Seguir",
                 confirm: { monitor.confirm(row.id) }, dismiss: { monitor.dismiss(row.id) }, undo: { monitor.undo($0, on: row.id) }
             )
         } else {
@@ -22,11 +22,35 @@ struct ActionRow: View {
 
     @ViewBuilder private var button: some View {
         if let action = row.action {
-            Button(action.title) { monitor.act(on: row.id) }
+            let isOpen = action.effect == .open && monitor.isExpanded(row.id, default: false)
+            Button(isOpen ? "Recolher" : action.title) { if action.effect == .open { monitor.setExpanded(row.id, !isOpen) } else { monitor.act(on: row.id) } }
                 .buttonStyle(ActionButtonStyle(kind: action.isRecommended ? .filled : .soft))
                 .help(action.help)
-                .accessibilityLabel("\(action.title) \(row.title)")
+                .accessibilityLabel("\(isOpen ? "Recolher" : action.title) \(row.title)")
         }
+    }
+}
+
+/// Os itens de uma linha aberta, num bloco recuado logo abaixo dela.
+struct RowParts: View {
+    let monitor: RondaMonitor
+    let board: Board
+    let row: Board.Row
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(row.parts) { part in
+                ActionRow(monitor: monitor, row: part, value: part.value(board.arrangement.order), share: board.share(of: part, in: row))
+            }
+            if let footnote = row.footnote, !footnote.isEmpty {
+                Text(footnote).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).fixedSize(horizontal: false, vertical: true)
+                    .padding(EdgeInsets(top: 4, leading: 10, bottom: 8, trailing: 10))
+            }
+        }
+        .padding(.top, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cartao, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(EdgeInsets(top: 0, leading: 14, bottom: 6, trailing: 0))
     }
 }
 
@@ -44,7 +68,7 @@ struct ActivityRow: View {
             leading
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                Text(text).font(.system(size: 11.5)).foregroundStyle(color).lineLimit(6).fixedSize(horizontal: false, vertical: true)
+                Text(text).font(.system(size: 11.5)).foregroundStyle(color).lineLimit(12).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
             trailing

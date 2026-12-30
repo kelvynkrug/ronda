@@ -40,9 +40,25 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
             worktrees: [worktree(.dead), worktree(.alive), worktree(.uncommitted, loose: 2), worktree(.uncommitted, inside: 4, loose: 1), worktree(.unknown)]
         )]))
         #expect(board.groups[0].rows.map(\.tone) == [.live, .attention, .safe, .attention])
-        #expect(board.groups[0].quietSummary == "2 sessões e 2 worktrees sem pendência, 1 sem veredito")
+        #expect(board.groups[0].quietSummary == "2 sessões (1 ativa) e 2 worktrees sem pendência, 1 sem veredito" && board.groups[0].presence == .online)
         #expect(board.groups[0].rows[0].detail == "1 container · no ar há 1 min")
         #expect(board.groups[0].rows[3].detail == "sem commit · 2 arquivos soltos")
+    }
+
+    /// O que o usuário olha para saber se pode fechar.
+    @Test func presenceTellsWhatIsRunningNow() {
+        func presence(_ sessions: [AgentSession], _ stacks: [DockerStack] = []) -> [Board.Row.Presence?] {
+            let groups = Board(snapshot([project("a", sessions: sessions, stacks: stacks)])).groups
+            return groups.flatMap { $0.rows + $0.quiet }.map(\.presence)
+        }
+        #expect(presence([session(1, status: "busy")]) == [.online])
+        #expect(presence([session(1, idleFor: 2 * day, status: "shell")]) == [.online])
+        #expect(presence([session(1, status: "waiting")]) == [.paused])
+        #expect(presence([session(1)]) == [.paused])
+        #expect(presence([session(1, idleFor: 2 * day)]) == [.offline])
+        #expect(presence([session(1, idleFor: nil, status: nil)]) == [nil])
+        #expect(presence([], [stack("s", upFor: 60)]) == [.online])
+        #expect(presence([], [stack("s", upFor: 2 * day)]) == [.offline])
     }
 
     @Test func rowsKeepTheirPlaceWhileOpen() {

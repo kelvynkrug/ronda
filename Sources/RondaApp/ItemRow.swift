@@ -16,7 +16,7 @@ struct ItemRow<Accessory: View>: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
                 HStack(spacing: 6) {
-                    Circle().fill(color).frame(width: 6, height: 6)
+                    RowMark(row: row)
                     Text(row.detail).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
                 }
             }
@@ -30,7 +30,7 @@ struct ItemRow<Accessory: View>: View {
         .frame(height: 44)
         .background(hovering ? Theme.cartao : .clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onHover { hovering = $0 }
-        .help([row.title, row.detail, row.help].compactMap(\.self).joined(separator: "\n"))
+        .help([row.title, row.detail, row.presence?.meaning, row.help].compactMap(\.self).joined(separator: "\n"))
         .accessibilityElement(children: .contain)
     }
 
@@ -50,13 +50,55 @@ struct ItemRow<Accessory: View>: View {
         .accessibilityElement()
         .accessibilityLabel(value.map { $0 == "…" ? "ainda não medido" : $0 + (row.isDisk ? " em disco" : "") } ?? "não se aplica")
     }
+}
 
-    private var color: Color {
-        switch row.tone {
-        case .safe: Theme.menta
-        case .attention: Theme.ambar
-        case .live: Theme.texto
-        case .quiet, .unsure: Theme.mudo
+/// Bolinha é presença: há algo rodando agora? Símbolo é veredito: pode sair, ou pede uma olhada.
+/// Os dois usam as mesmas cores, então a forma é que separa.
+private struct RowMark: View {
+    let row: Board.Row
+
+    var body: some View {
+        if let presence = row.presence {
+            PresenceDot(presence: presence)
+        } else if row.tone == .safe {
+            VerdictMark(symbol: "checkmark", color: Theme.menta)
+        } else if row.tone == .attention {
+            VerdictMark(symbol: "exclamationmark", color: Theme.ambar)
+        }
+    }
+}
+
+struct VerdictMark: View {
+    let symbol: String
+    let color: Color
+
+    var body: some View { Image(systemName: symbol).font(.system(size: 9, weight: .heavy)).foregroundStyle(color).frame(width: 9).accessibilityHidden(true) }
+}
+
+struct PresenceDot: View {
+    let presence: Board.Row.Presence
+
+    var body: some View {
+        ZStack {
+            switch presence {
+            case .online:
+                Circle().fill(Theme.menta.opacity(0.25))
+                Circle().fill(Theme.menta).frame(width: 6, height: 6)
+            case .paused: Circle().fill(Theme.ambar).frame(width: 6, height: 6)
+            case .offline: Circle().strokeBorder(Theme.mudo, lineWidth: 1.5).frame(width: 7, height: 7)
+            }
+        }
+        .frame(width: 10, height: 10)
+        .accessibilityHidden(true)
+    }
+}
+
+extension Board.Row.Presence {
+    var meaning: String {
+        switch self {
+        case .online: "Ativa: há algo rodando agora."
+        case .paused: "Em pausa: aberta, sem nada rodando."
+        case .offline: "Fora de uso há mais de um dia."
         }
     }
 }
@@ -85,6 +127,8 @@ extension Board.Row.Kind {
         case .repeated: "square.on.square"
         case .orphan: "gearshape"
         case .background: "gearshape.2"
+        case .program: "gearshape"
+        case .simulator: "iphone"
         }
     }
 }

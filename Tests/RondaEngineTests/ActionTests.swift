@@ -87,6 +87,9 @@ private struct FakeDocker {
             ps) for c in $(ls up); do echo '{"id":"'$c'","name":"'$c'","project":"padaria","workingDir":"","supabaseDir":""}'; done;;
             inspect) shift 2; for c in "$@"; do [ $c = \(silent) ] && continue; [ $c = \(temporary) ] && t=true || t=false; echo "$c 2026-12-29T10:00:0${c#c}.5Z $t"; done;;
             stop) shift 2; [ "$1" = "\(failing)" ] && { echo "Error: sem permissão" >&2; exit 1; }; rm "up/$1";;
+            context) [ -e ssh ] && echo ssh://outro || echo unix:///x.sock;;
+            info) [ -e remoto ] && echo Ubuntu || echo "Docker Desktop";;
+            desktop) [ "$1" = restart ] && rm -f up/*; exit 0;;
             start) [ -e travado ] && { echo "Error: sem rede" >&2; exit 1; }; for c in "$@"; do touch "up/$c"; done;;
             esac
             """
@@ -214,6 +217,38 @@ private struct FakeDocker {
         #expect(!docker.log.contains("desktop"))
         try await actions.quit(actions.check(shown, accepted: now))
         #expect(docker.log.hasSuffix("desktop stop\n"))
+    }
+
+    /// Reiniciar sobe de novo só o que é permanente, na ordem em que estava. Parando no meio, o histórico guarda como subir.
+    @Test(arguments: [false, true]) func restartingDockerBringsTheContainersBack(isStuck: Bool) async throws {
+        let docker = try FakeDocker(["c3", "c1", "c2"], temporary: "c2"), process = Process()
+        defer { try? FileManager.default.removeItem(at: docker.folder) }
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        try process.run()
+        defer { process.terminate() }
+        let started = try #require(ProcessCollector.startDate(of: process.processIdentifier))
+        let shown = MachineApp(pid: process.processIdentifier, name: "Docker", path: "/Applications/Docker.app", startedAt: started, memoryBytes: 1, processCount: 1, canQuit: true)
+        let history = History(directory: docker.folder.appendingPathComponent("dados"))
+        var actions = Actions(shell: docker.actions.shell, history: history)
+        actions.apps.patience = 1
+        let question = "3 containers param e sobem de novo, menos 1 temporário, que será apagado. Quem depende deles espera enquanto isso. Reiniciar mesmo assim?"
+        await #expect(throws: ActionError(question, needsConfirmation: true)) { try await actions.perform(.restartDocker(shown), accepted: shown.restartingWarning) { _ in } }
+        try Data().write(to: docker.folder.appendingPathComponent("remoto"))
+        await #expect(throws: ActionError("o comando docker está apontado para outra máquina, e não para o Docker deste Mac")) { try await actions.perform(.restartDocker(shown), accepted: question) { _ in } }
+        try FileManager.default.moveItem(at: docker.folder.appendingPathComponent("remoto"), to: docker.folder.appendingPathComponent("ssh"))
+        await #expect(throws: ActionError("o comando docker está apontado para outra máquina, e não para o Docker deste Mac")) { try await actions.perform(.restartDocker(shown), accepted: question) { _ in } }
+        try FileManager.default.removeItem(at: docker.folder.appendingPathComponent("ssh"))
+        #expect(!docker.log.contains("desktop"))
+        if isStuck {
+            try Data().write(to: docker.folder.appendingPathComponent("travado"))
+            await #expect(throws: ActionError("o Docker reiniciou, mas nem todos os containers subiram: Error: sem rede")) { try await actions.perform(.restartDocker(shown), accepted: question) { _ in } }
+            let entry = try #require(await history.entries().first)
+            #expect(entry.undo == .startStack(containers: ["c1", "c3"]) && entry.canUndo)
+        } else {
+            #expect(try await actions.perform(.restartDocker(shown), accepted: question) { _ in }.undo == .none)
+            #expect(docker.up == ["c1", "c3"] && docker.log.contains("desktop restart\n") && docker.log.contains("start c1 c3\n"))
+        }
     }
 
     @Test func dockerWithoutTheDetailsOfEveryContainerIsNotEnded() async throws {

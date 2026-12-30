@@ -179,7 +179,7 @@ extension ProcessTree {
     }
 
     /// Com comando ou script na linha, o shell está trabalhando mesmo sem processo filho.
-    private static func isPrompt(_ process: ProcessSample) -> Bool {
+    static func isPrompt(_ process: ProcessSample) -> Bool {
         let words = process.words, name = process.invokedName
         // O inshellisense fica entre o terminal e o shell só para sugerir comandos.
         if name.hasPrefix("inshellisense") || (name == "node" && words.dropFirst().first.map { ($0 as NSString).lastPathComponent } == "is") { return true }

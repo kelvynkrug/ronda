@@ -66,6 +66,8 @@ struct Brief: Encodable, Sendable, Equatable {
         case .stack: "stack Docker"
         case .worktree: "worktree git"
         case .app: "app do Mac"
+        case .program: "programa em segundo plano"
+        case .simulator: "simulador ligado"
         case .background, .orphan, .repeated: "sistema"
         }
     }

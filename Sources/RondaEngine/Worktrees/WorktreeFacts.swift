@@ -108,7 +108,7 @@ struct WorktreeFactsReader: Sendable {
 
     /// Procura outro repositório em qualquer pasta, comum ou bare, que o `git status` pode não mostrar.
     /// Cópias que o SwiftPM e o Xcode baixam sozinhos não contam. `nil` quando alguma pasta não pôde ser lida.
-    private func containsRepository(_ root: String) async -> Bool? {
+    func containsRepository(_ root: String) async -> Bool? {
         let downloaded = ["*/.build/checkouts", "*/.build/repositories", "*/.build/index-build/checkouts", "*/.build/index-build/repositories", "*/SourcePackages/checkouts", "*/SourcePackages/repositories"]
         let skip = downloaded.flatMap { ["-path", $0, "-o"] }.dropLast()
         let arguments = [root, "-mindepth", "2", "("] + skip + [")", "-prune", "-o", "(", "-name", ".git", "-o", "-type", "d", "-name", "objects", ")", "-print0"]
@@ -148,10 +148,16 @@ struct WorktreeFactsReader: Sendable {
               let log = try? await shell.git(["log", "-g", "--format=%H %gs", "HEAD", "--"], in: path), log.ok,
               let branches = try? await shell.git(["log", "-g", "--branches", "--format=%H", "--"], in: path), branches.ok else { return nil }
         let kept = Set(branches.text.split(whereSeparator: \.isNewline).map(String.init))
-        let candidates = Set(Self.commitsToCheck(log.text)).subtracting(kept)
+        // Estas refs são só desta worktree e somem com ela: contam como trabalho a conferir, e não como lugar seguro.
+        let own = ["refs/worktree", "refs/bisect", "refs/rewritten"]
+        guard let refs = try? await shell.git(["for-each-ref", "--format=%(objecttype) %(objectname)"] + own, in: path), refs.ok else { return nil }
+        let ownRefs = refs.text.split(whereSeparator: \.isNewline).map { $0.split(separator: " ").map(String.init) }
+        // O que não é commit nem tag o git não sabe procurar nas branches.
+        guard ownRefs.allSatisfy({ $0.count == 2 && ["commit", "tag"].contains($0[0]) }) else { return nil }
+        let candidates = Set(Self.commitsToCheck(log.text)).subtracting(kept).union(ownRefs.map { $0[1] })
         if candidates.isEmpty { return false }
         guard candidates.count < 5000,
-              let stray = try? await shell.git(["rev-list", "--ignore-missing", "-n", "1"] + candidates.sorted() + ["--not", "--all"], in: path), stray.ok else { return nil }
+              let stray = try? await shell.git(["rev-list", "--ignore-missing", "-n", "1"] + candidates.sorted() + ["--not"] + own.map { "--exclude=\($0)/*" } + ["--all"], in: path), stray.ok else { return nil }
         return !stray.trimmed.isEmpty
     }
 

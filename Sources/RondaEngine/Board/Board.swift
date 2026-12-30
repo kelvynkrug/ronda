@@ -3,16 +3,20 @@ import Foundation
 /// O que o popover mostra, já decidido e em texto. A interface só desenha.
 public struct Board: Sendable, Equatable {
     public struct Row: Identifiable, Sendable, Equatable {
-        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background }
+        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background, program, simulator }
         /// `safe`: pode sair sem perda. `attention`: pede uma olhada. `live`: em uso agora. `quiet`: sem pendência.
         /// `unsure`: o app não conseguiu julgar.
         public enum Tone: Sendable { case safe, attention, live, quiet, unsure }
+        /// Se há algo rodando agora. `online`: trabalhando. `paused`: aberta, sem nada rodando. `offline`: sem uso há mais de um dia.
+        public enum Presence: Sendable { case online, paused, offline }
 
         public var id: String
         public var kind: Kind
         public var title: String
         public var detail: String
         public var tone: Tone
+        /// `nil` no que não tem como estar em uso ou parado, ou quando não dá para saber.
+        public var presence: Presence?
         public var bytes: UInt64?
         /// Fatia da CPU inteira, de 0 a 100. `nil` quando o item não usa CPU ou ainda não foi medido.
         public var cpu: Double?
@@ -22,6 +26,10 @@ public struct Board: Sendable, Equatable {
         /// Caminho ou contexto completo, para a dica ao passar o mouse.
         public var help: String?
         public var action: Action?
+        /// Do que a linha é feita. Ela abre para mostrar.
+        public var parts: [Row] = []
+        /// Explicação no fim dos itens abertos.
+        public var footnote: String?
 
         public var isDisk: Bool { kind == .worktree }
 
@@ -55,6 +63,8 @@ public struct Board: Sendable, Equatable {
             case reveal(String)
             /// Abre a folha da worktree.
             case review
+            /// Mostra os itens de que a linha é feita.
+            case open
         }
 
         public var title: String
@@ -89,6 +99,12 @@ public struct Board: Sendable, Equatable {
         /// Só o projeto separa o que tem pendência do que não tem. Os outros grupos mostram os maiores.
         var isProject = false
 
+        /// A mais viva entre as sessões do projeto, para quando ele está recolhido.
+        public var presence: Row.Presence? {
+            let all = (rows + quiet).filter { $0.kind == .session }.map(\.presence)
+            return isProject ? [.online, .paused].first { all.contains($0) } : nil
+        }
+
         public var needsAttention: Bool { !tasks.isEmpty || (rows + quiet).contains(where: \.needsAttention) }
 
         public func weight(_ order: Arrangement.Order) -> String {
@@ -101,8 +117,10 @@ public struct Board: Sendable, Equatable {
             guard isProject else { return "mais " + Format.count(quiet.count, "item", "itens") }
             let unsure = quiet.filter { $0.tone == .unsure }.count
             let sessions = quiet.filter { $0.kind == .session }.count, worktrees = quiet.filter { $0.kind == .worktree }.count - unsure
+            // Recolhida, a sessão ativa não mostraria a bolinha dela.
+            let active = quiet.filter { $0.kind == .session && $0.presence == .online }.count
             let parts = [
-                sessions > 0 ? Format.count(sessions, "sessão", "sessões") : nil,
+                sessions > 0 ? Format.count(sessions, "sessão", "sessões") + (active > 0 ? " (\(Format.count(active, "ativa", "ativas")))" : "") : nil,
                 worktrees > 0 ? Format.count(worktrees, "worktree", "worktrees") : nil,
             ].compactMap(\.self)
             return [
@@ -139,7 +157,7 @@ public struct Board: Sendable, Equatable {
 
     /// Quantas linhas um grupo que não é projeto mostra antes de recolher o resto.
     private static let visibleRows = 8, visibleApps = 5
-    static let machine = "maquina", dockerId = "docker"
+    static let machine = "maquina", dockerId = "docker", dockerMemoryId = "docker|memoria"
 
     /// Com `previous`, quem já estava na tela fica no lugar: reordenar a cada amostra faria as linhas pularem.
     /// Linhas em `holding` ficam como estavam mesmo que o item já tenha sumido, para mostrar o retorno da ação no lugar.
@@ -173,7 +191,8 @@ public struct Board: Sendable, Equatable {
         }
         for before in previous?.groups ?? [] {
             let held = batches.values.filter { $0.group == before.id }
-            guard !held.isEmpty || (before.rows + before.quiet).contains(where: { holding.contains($0.id) }) else { continue }
+            func isHeld(_ row: Row) -> Bool { holding.contains(row.id) || row.parts.contains { holding.contains($0.id) } }
+            guard !held.isEmpty || (before.rows + before.quiet).contains(where: isHeld) else { continue }
             let index = fresh.firstIndex { $0.id == before.id } ?? fresh.count
             if index == fresh.count {
                 var empty = before
@@ -182,8 +201,16 @@ public struct Board: Sendable, Equatable {
                 empty.closing = held.first { $0.kind == .project }
                 fresh.append(empty)
             }
+            let present = Set((fresh[index].rows + fresh[index].quiet).map(\.id)), all = before.rows + before.quiet
             func hold(_ rows: [Row], _ old: [Row]) -> [Row] {
-                Self.stable(rows.filter { !holding.contains($0.id) } + old.filter { holding.contains($0.id) }, old)
+                let current = rows.filter { !holding.contains($0.id) }.map { row in
+                    // O item aberto dentro da linha pode ter sumido, mas a linha segue com os números e no lugar de agora.
+                    guard let before = all.first(where: { $0.id == row.id }) else { return row }
+                    var row = row
+                    row.parts = Self.stable(row.parts.filter { !holding.contains($0.id) } + before.parts.filter { holding.contains($0.id) }, before.parts)
+                    return row
+                }
+                return Self.stable(current + old.filter { holding.contains($0.id) || (isHeld($0) && !present.contains($0.id)) }, old)
             }
             fresh[index].rows = hold(fresh[index].rows, before.rows)
             fresh[index].quiet = hold(fresh[index].quiet, before.quiet)
@@ -227,6 +254,12 @@ public struct Board: Sendable, Equatable {
         let order = arrangement.order == .cpu ? Arrangement.Order.cpu : row.isDisk ? .disk : .memory
         let peak = switch order { case .cpu: peakCPU; case .disk: peakDisk; default: peakMemory }
         return row.value(arrangement.order) == nil || peak <= 0 ? 0 : min(1, row.amount(order) / peak).squareRoot()
+    }
+
+    /// Dentro de uma linha aberta a comparação é entre os itens dela.
+    public func share(of part: Row, in row: Row) -> Double {
+        let order = arrangement.order == .cpu ? Arrangement.Order.cpu : .memory, peak = row.parts.map { $0.amount(order) }.max() ?? 0
+        return peak <= 0 ? 0 : (part.amount(order) / peak).squareRoot()
     }
 
     // MARK: grupos
@@ -334,7 +367,9 @@ public struct Board: Sendable, Equatable {
 
     /// Todos os itens do retrato, um por linha, sem depender do agrupamento, do que está recolhido nem dos lotes.
     static func catalog(_ snapshot: Snapshot) -> [(project: String?, row: Row)] {
-        snapshot.projects.flatMap { project in rows(project, snapshot.generatedAt).map { (project.path == nil ? nil : project.name, $0) } } + machineRows(snapshot).map { (nil, $0) }
+        snapshot.projects.flatMap { project in rows(project, snapshot.generatedAt).map { (project.path == nil ? nil : project.name, $0) } } 
+            // Quem age é o item de dentro. As stacks já vieram com os projetos.
+            + machineRows(snapshot).flatMap { row in row.parts.isEmpty ? [row] : row.parts.filter { $0.kind != .stack } }.map { (nil, $0) }
     }
 
     /// Lote que está na tela, oferecido ou em andamento.
@@ -367,30 +402,88 @@ public struct Board: Sendable, Equatable {
                 ) : Action(title: "Ver", effect: .explain(app.explanation), help: "O que é e por que não dá para fechar por aqui")
             )
         }
-        if let docker = snapshot.docker {
-            let stacks = snapshot.projects.flatMap(\.stacks), used = stacks.reduce(0) { $0 + $1.memoryBytes }
-            let cores = Double(max(snapshot.load.cores, 1)), spent = stacks.reduce(0) { $0 + $1.cpuPercent } / cores
-            rows.append(Row(
-                id: dockerId, kind: .background, title: "Docker, além dos containers", detail: "de \(Format.size(docker.memoryBytes)) reservados", tone: .quiet,
-                bytes: docker.memoryBytes - min(used, docker.memoryBytes), cpu: docker.cpuPercent.map { max(0, $0 - spent) }, provider: .docker,
-                help: "A máquina virtual do Docker guarda memória mesmo quando os containers não usam. Ela só devolve tudo quando o Docker é encerrado.",
-                action: snapshot.dockerApp.map {
-                    Action(title: "Encerrar", confirmation: $0.quittingWarning, help: "Encerra o Docker inteiro e libera até \(Format.size(docker.memoryBytes)).")
-                } ?? Action(title: "Ver", effect: .explain("É a memória que a máquina virtual guarda além do que os containers usam. Para devolver, encerre o programa que roda o Docker."), help: "O que é")
-            ))
-        }
-        if snapshot.background.processCount > 0 {
-            rows.append(Row(
-                id: "segundo-plano", kind: .background, title: "Segundo plano", detail: Format.count(snapshot.background.processCount, "processo", "processos"),
-                tone: .quiet, bytes: snapshot.background.memoryBytes, cpu: snapshot.background.cpuPercent,
-                help: "Soma dos seus processos sem um app para mostrar. Os do próprio sistema não entram.",
-                action: Action(
-                    title: "Ver", effect: .explain("Processos soltos, sem um app por trás" + MachineApp.list(snapshot.background.largest) + ". A Ronda não os encerra porque não dá para saber o que depende deles"),
-                    help: "Os maiores processos desta soma"
-                )
-            ))
-        }
+        if let docker = snapshot.docker { rows.append(row(docker, snapshot)) }
+        if !snapshot.background.items.isEmpty { rows.append(row(snapshot.background, snapshot.generatedAt)) }
         return rows
+    }
+
+    /// O Docker por dentro: o que os containers usam, o que a máquina virtual guarda e ele inteiro.
+    private static func row(_ docker: Background, _ snapshot: Snapshot) -> Row {
+        let now = snapshot.generatedAt, cores = Double(max(snapshot.load.cores, 1))
+        let stacks = snapshot.projects.flatMap { project in project.stacks.map { (stack: $0, isStale: project.isStale($0, at: now)) } }
+        let used = stacks.reduce(0) { $0 + $1.stack.memoryBytes }, spent = stacks.reduce(0) { $0 + $1.stack.cpuPercent } / cores
+        let left = docker.memoryBytes - min(used, docker.memoryBytes), cpu = docker.cpuPercent.map { max(0, $0 - spent) }
+        // Sem o consumo de todos, o que os containers usam apareceria como memória guardada.
+        let isRead = stacks.allSatisfy(\.stack.hasUsage), isSilent = snapshot.warnings.contains { $0.hasPrefix("Docker") }
+        var parts = stacks.map { item in
+            var row = row(item.stack, now, cores, isStale: item.isStale)
+            if item.stack.hasUsage { row.detail = weights(of: item.stack) }
+            return row
+        }.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+        if let app = snapshot.dockerApp {
+            parts.append(Row(
+                id: dockerMemoryId, kind: .background, title: "Memória guardada", detail: isRead ? "nenhum container está usando" : "medindo os containers", tone: .quiet, bytes: isRead ? left : nil, cpu: cpu, provider: .docker,
+                help: "A máquina virtual do Docker pega memória quando precisa e demora a devolver. Reiniciar o Docker esvazia tudo.",
+                action: Action(title: "Reiniciar", confirmation: app.restartingWarning, help: "Fecha e abre o Docker. Os containers que estão no ar sobem de novo.")
+            ))
+            parts.append(Row(
+                id: dockerId, kind: .background, title: "Docker inteiro", detail: "os containers e a memória guardada", tone: .quiet, bytes: docker.memoryBytes, cpu: docker.cpuPercent, provider: .docker,
+                action: Action(title: "Encerrar", confirmation: app.quittingWarning, help: "Encerra o Docker inteiro e libera até \(Format.size(docker.memoryBytes)).")
+            ))
+        }
+        return Row(
+            id: "docker|aberto", kind: .background, title: "Docker, além dos containers", detail: isSilent ? "o Docker não respondeu" : stacks.isEmpty ? "nenhum container no ar" : isRead ? "containers usam só \(Format.size(used))" : "medindo os containers", tone: .quiet,
+            bytes: left, cpu: cpu, provider: .docker, help: "A máquina virtual do Docker guarda memória mesmo quando os containers não usam.",
+            action: Action(title: "Abrir", effect: .open, help: "Mostra o que está ocupando e o que dá para parar"), parts: parts,
+            footnote: snapshot.dockerApp == nil ? "Para devolver a memória guardada, encerre o programa que roda o Docker."
+                : "Para ele guardar menos, baixe o limite de memória em Settings › Resources, no Docker."
+        )
+    }
+
+    /// Quanto cada container usa, dos maiores para os menores.
+    private static func weights(of stack: DockerStack) -> String {
+        let sorted = stack.containers.sorted { ($0.memoryBytes ?? 0) > ($1.memoryBytes ?? 0) }
+        return sorted.prefix(3).map { container in
+            // O Compose monta o nome com o do projeto na frente e o número no fim.
+            var name = container.name
+            if name.hasPrefix(stack.name + "-") { name.removeFirst(stack.name.count + 1) }
+            if name.hasSuffix("-1") { name.removeLast(2) }
+            // O Supabase põe o serviço no meio: supabase_db_projeto.
+            let words = name.split(separator: "_", maxSplits: 2)
+            if words.count == 3, words[0] == "supabase" { name = String(words[1]) }
+            return name + (container.memoryBytes.map { " " + Format.size($0) } ?? "")
+        }.joined(separator: " · ") + (sorted.count > 3 ? " · mais \(sorted.count - 3)" : "")
+    }
+
+    private static let smallestProgram: UInt64 = 5 * 1_048_576
+
+    private static func row(_ background: Background, _ now: Date) -> Row {
+        let shown = background.items.enumerated().filter { $0.offset == 0 || $0.element.kind != .program || $0.element.memoryBytes >= smallestProgram }.map(\.element)
+        let small = background.items.filter { !shown.contains($0) }, programs = background.items.filter { $0.kind == .program }.count, simulators = background.items.count - programs
+        return Row(
+            id: "segundo-plano", kind: .background, title: "Segundo plano",
+            detail: [
+                simulators > 0 ? Format.count(simulators, "simulador ligado", "simuladores ligados") : nil, programs > 0 ? Format.count(programs, "programa", "programas") : nil,
+            ].compactMap(\.self).joined(separator: " · "),
+            tone: .quiet, bytes: background.memoryBytes, cpu: background.cpuPercent, help: "O que está rodando sem uma janela para mostrar. O que é do macOS não entra.",
+            action: Action(title: "Abrir", effect: .open, help: "Mostra o que está rodando e o que dá para encerrar"), parts: shown.map { row($0, now) },
+            footnote: [
+                small.isEmpty ? nil : "Mais \(Format.count(small.count, "programa pequeno", "programas pequenos")), \(Format.size(small.reduce(0) { $0 + $1.memoryBytes })).",
+                background.asideBytes == 0 ? nil : "Fora desta conta: \(Format.size(background.asideBytes)) do macOS, de terminais abertos e do que sustenta suas sessões.",
+            ].compactMap(\.self).joined(separator: " ")
+        )
+    }
+
+    private static func row(_ item: BackgroundItem, _ now: Date) -> Row {
+        let isSimulator = item.kind != .program, processes = Format.count(item.processCount, "processo", "processos"), age = Format.elapsed(from: item.startedAt, to: now)
+        return Row(
+            id: rowId(item), kind: isSimulator ? .simulator : .program, title: item.name, detail: [item.folderName, isSimulator ? "simulador ligado há \(age)" : "no ar há \(age)", processes].compactMap(\.self).joined(separator: " · "),
+            tone: .quiet, bytes: item.memoryBytes, cpu: item.cpuPercent, since: item.startedAt, help: isSimulator ? nil : short(item.path) + (item.folderName == nil ? "" : "\nem " + short(item.folder ?? "")),
+            action: Action(
+                title: isSimulator ? "Desligar" : "Encerrar", confirmation: item.endingWarning,
+                help: isSimulator ? "Desliga o aparelho simulado, como no menu do Simulator. Dá para ligar de novo." : "Pede para ele sair. A Ronda não força."
+            )
+        )
     }
 
     private static func row(_ stack: DockerStack, _ now: Date, _ cores: Double, isStale: Bool) -> Row {
@@ -398,7 +491,7 @@ public struct Board: Sendable, Equatable {
         let age = stack.startedAt.map { "no ar há \(Format.elapsed(from: $0, to: now))" }
         return Row(
             id: rowId(stack), kind: .stack, title: stack.name, detail: [containers, age].compactMap(\.self).joined(separator: " · "),
-            tone: isStale ? .attention : .live, bytes: stack.hasUsage ? stack.memoryBytes : nil,
+            tone: isStale ? .attention : .live, presence: !isStale ? .online : stack.hasUsage ? .offline : nil, bytes: stack.hasUsage ? stack.memoryBytes : nil,
             cpu: stack.hasUsage ? stack.cpuPercent / cores : nil, since: stack.startedAt, provider: .docker, help: stack.path.map(short),
             action: Action(
                 title: "Parar", isRecommended: isStale && stack.stoppingWarning == nil, confirmation: stack.stoppingWarning,
@@ -411,21 +504,22 @@ public struct Board: Sendable, Equatable {
         let agent = Provider(session.agent).title
         let idle = session.lastActivity.map { "parada há \(Format.elapsed(from: $0, to: now))" }
             ?? "aberta há \(Format.elapsed(from: session.startedAt, to: now))"
-        let (state, tone): (String, Row.Tone) = switch session.status {
-        case _ where session.isStale(at: now): (idle, .attention)
+        let (state, tone, presence): (String, Row.Tone, Row.Presence?) = switch session.status {
+        case _ where session.isStale(at: now): (idle, .attention, .offline)
         case _ where session.isRunning && Staleness.isStale(session.lastActivity, at: now):
             // Não conta como parada, mas um comando esquecido há dias merece aparecer.
-            ("rodando um comando há \(Format.elapsed(from: session.lastActivity ?? now, to: now))", .attention)
-        case "busy": ("trabalhando agora", .live)
-        case "shell": ("rodando um comando", .live)
-        case "waiting": ("esperando você", .live)
-        default: (idle, .quiet)
+            ("rodando um comando há \(Format.elapsed(from: session.lastActivity ?? now, to: now))", .attention, .online)
+        case "busy": ("trabalhando agora", .live, .online)
+        case "shell": ("rodando um comando", .live, .online)
+        case "waiting": ("esperando você", .live, .paused)
+        // Sem estado nem atividade conhecida, não dá para dizer se está em pausa.
+        default: (idle, .quiet, session.status == nil && session.lastActivity == nil ? nil : .paused)
         }
         return Row(
             id: rowId(session), kind: .session,
             title: session.displayName,
             detail: ([state] + (session.name == nil ? [] : [agent]) + (session.kind == "bg" ? ["segundo plano"] : [])).joined(separator: " · "),
-            tone: tone, bytes: session.memoryBytes, cpu: session.cpuPercent, since: session.isRunning ? nil : session.lastActivity ?? session.startedAt, provider: Provider(session.agent),
+            tone: tone, presence: presence, bytes: session.memoryBytes, cpu: session.cpuPercent, since: session.isRunning ? nil : session.lastActivity ?? session.startedAt, provider: Provider(session.agent),
             help: [session.cwd.map(short), session.host.map { "aberta em \($0)" }, "pid \(session.pid)"].compactMap(\.self).joined(separator: ", ")
                 + (session.backgroundSession.map { "\nNão dá para encerrar agora: mantém aberta a sessão em segundo plano \($0)." } ?? ""),
             action: session.backgroundSession.map {
@@ -456,7 +550,7 @@ public struct Board: Sendable, Equatable {
         }
         return Row(
             id: rowId(worktree), kind: .worktree, title: worktree.branch ?? (worktree.path as NSString).lastPathComponent,
-            detail: detail, tone: tone, bytes: worktree.diskBytes, provider: .git, help: short(worktree.path) + (worktree.idleTerminals > 0 ? "\n\(terminals) nela" : ""),
+            detail: detail, tone: tone, presence: tone == .live ? .online : nil, bytes: worktree.diskBytes, provider: .git, help: short(worktree.path) + (worktree.idleTerminals > 0 ? "\n\(terminals) nela" : ""),
             action: worktree.state.isDisposable ? Action(
                 title: "Apagar", isRecommended: worktree.ignoredFiles.isEmpty && worktree.isLeftover(at: now), confirmation: ignoredWarning(worktree),
                 help: "Move a pasta para a Lixeira. A branch continua e dá para restaurar." + (worktree.idleTerminals > 0 ? " Fica aberto: \(terminals)." : "")
@@ -468,6 +562,7 @@ public struct Board: Sendable, Equatable {
     /// Por que a Ronda não oferece apagar.
     private static func staying(_ worktree: Worktree) -> String {
         switch worktree.state {
+        case _ where worktree.isAllInBranch && [.alive, .unknown].contains(worktree.state): "O trabalho está em commit na branch dela, então a folha oferece apagar só a pasta."
         case .doneInUse: "O trabalho já está na main, mas há processo aberto nela."
         case .unknown: "A Ronda não conseguiu confirmar se há trabalho só nela, então não a apaga."
         case .uncommitted, .alive, .dead, .empty: "Há trabalho nela que não está na main, então a Ronda não a apaga."
@@ -481,6 +576,9 @@ public struct Board: Sendable, Equatable {
     static func rowId(_ stack: DockerStack) -> String { "stack|\(stack.name)" }
     static func rowId(_ session: AgentSession) -> String { "sessao|\(session.pid)|\(session.startedAt.timeIntervalSince1970)" }
     static func rowId(_ app: MachineApp) -> String { "app|\(app.pid)|\(app.startedAt.timeIntervalSince1970)" }
+    static func rowId(_ item: BackgroundItem) -> String {
+        "segundo-plano|\(item.key)"
+    }
     static func rowId(_ worktree: Worktree) -> String { "worktree|\(worktree.path)" }
 
     /// Fim do caminho, que é a parte que identifica a pasta.

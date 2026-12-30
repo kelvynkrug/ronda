@@ -158,7 +158,7 @@ Feita em `feat/ai-conversation`. O plano foi revisado antes de codar, e mudou ne
 | 4.3 | Conversa: retrato novo por pergunta, resposta conferida, parar e tentar de novo | `Conversation.swift` | Teste: id inexistente, repetido ou sem ação é descartado |
 | 4.4 | Interface: campo com ⌘K, perguntas prontas, cartões com o botão da lista, retorno e desfazer | `ConversationView.swift` | Fluxo do vídeo funciona com resposta real |
 
-Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, botão em toda linha, "Encerrar" para o Docker inteiro, "Sair" em app de barra de menu, aviso do triângulo que se explica e a mesma altura em todas as telas. Falta conferir na janela real da barra de menu: altura, dicas ao passar o mouse e os atalhos ⌘K, ⌘Y e Esc.
+Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, botão em toda linha, "Encerrar" para o Docker inteiro, "Sair" em app de barra de menu, aviso do triângulo que se explica e a mesma altura em todas as telas. Na janela real da barra de menu, a altura, o ⌘Y e o Esc do histórico foram conferidos. Falta conferir as dicas ao passar o mouse, o ⌘K e o Esc da folha.
 
 ## Fase 5: levar para a main com IA
 
@@ -168,6 +168,14 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 | 5.2 | Diagnóstico local vira o pedido, com a conta certa | `Mainline.swift` | Nome de arquivo não vira instrução nem comando |
 | 5.3 | Abrir sessão em modo de plano na worktree | `SessionActions.swift` | Pasta e texto certos, com `orca` e `claude` de mentira |
 | 5.4 | Descartar com confirmação, guardando os arquivos, e restaurar pelo histórico | `DiscardActions.swift` | Teste em repositório temporário: tudo volta igual, inclusive após falha no meio |
+
+## Depois da v1
+
+| Entrega | Arquivos | Pronto quando |
+|---|---|---|
+| Presença: ativa, em pausa ou fora de uso, com estado também para o Codex | `Board.swift`, `CodexConversation.swift`, `ItemRow.swift` | Teste por estado e captura com dados reais |
+| Docker e Segundo plano abrem em itens com ação | `Board.swift`, `BackgroundCollector.swift`, `BackgroundActions.swift`, `AppActions.swift` | Nada que sustente terminal, sessão ou app é oferecido; ações testadas só com processos do próprio teste e Docker de mentira |
+| Apagar só a pasta da worktree fora da main | `WorktreeActions.swift`, `WorktreeSheet.swift` | Teste em repositório temporário: a branch guarda os commits e a pasta volta igual |
 
 ## Revisão
 

@@ -258,10 +258,10 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         ProcessSample(pid: pid, parent: parent, path: path, arguments: [path], cwd: "/", startedAt: now, memoryBytes: memory)
     }
 
-    /// Processo pode escrever os argumentos no próprio título, e um deles pode ser senha.
-    @Test func largestShowsOnlyTheProgramName() {
-        let result = AppCollector.collect(processes: [process(1, "servico --token abc123"), process(2, "/bin/sleep", memory: 1)], excluded: [], sessions: [], running: [], own: 99, responsible: { $0 })
-        #expect(result.background.largest.map { $0.prefix { $0 != " " } } == ["servico", "sleep"] && !result.background.largest.joined().contains("abc123"))
+    /// Processo pode escrever os argumentos no próprio título, e um deles pode ser senha. Sem saber qual é o programa, ele não é listado.
+    @Test func programWithArgumentsInItsTitleIsNotListed() {
+        let result = AppCollector.collect(processes: [process(10, "servico --token abc123"), process(2, "/bin/sleep", memory: 1)], excluded: [], sessions: [], running: [], own: 99, responsible: { $0 })
+        #expect(result.background.items.map(\.name) == ["sleep"] && result.background.asideBytes > 0)
     }
 
     private func running(_ pid: Int32, _ path: String, regular: Bool = true) -> RunningApp {
@@ -285,7 +285,7 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         )
         #expect(result.apps.map(\.name) == ["Web"])
         #expect(result.apps[0].processCount == 3 && result.apps[0].memoryBytes == 600 << 20 && result.apps[0].cpuPercent == 6 && result.apps[0].canQuit)
-        #expect(result.docker?.processCount == 2 && result.background.processCount == 3)
+        #expect(result.docker?.processCount == 2 && result.background.processCount == 1 && result.background.asideBytes == 400 << 20)
     }
 
     @Test func appInsideAnotherAnswersForItself() {
@@ -337,26 +337,105 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         #expect(row.action?.confirmation == "Pode encerrar junto 2 sessões de agente abertas nele. Sair mesmo assim?")
     }
 
+    private func docker(_ data: Snapshot, _ arrangement: Arrangement = Arrangement(grouping: .provider)) throws -> Board.Row {
+        try #require(Board(data, arrangement: arrangement).groups.flatMap { $0.rows + $0.quiet }.first { $0.title == "Docker, além dos containers" })
+    }
+
     @Test func dockerRowShowsOnlyWhatTheContainersDoNotUse() throws {
         var data = sample()
         data.docker = Background(memoryBytes: 1500, cpuPercent: 2, processCount: 3)
-        let row = try #require(Board(data, arrangement: Arrangement(grouping: .provider)).groups.first { $0.title == "Docker" }?.rows.first { $0.id == "docker" })
-        #expect(row.bytes == 1000)
-        // Sem saber quais containers param, só explica.
-        guard case .explain? = row.action?.effect else { Issue.record("não deveria encerrar"); return }
-        #expect(data.target(of: row) == nil)
+        let row = try docker(data)
+        #expect(row.bytes == 1000 && row.action?.effect == .open)
+        // Sem saber quais containers param, só dá para mexer nas stacks.
+        #expect(row.parts.map(\.title) == ["db"] && data.target(of: row) == nil)
     }
 
-    @Test func endingDockerSaysWhatStopsAndIsNeverSilent() throws {
-        var data = sample(), docker = app("Docker", memory: 9)
+    @Test func dockerOpensToShowWhatFillsItAndWhatCanBeStopped() throws {
+        var data = sample(), app = app("Docker", memory: 9)
         data.docker = Background(memoryBytes: 1500, cpuPercent: 2, processCount: 3)
-        #expect(docker.quittingWarning == "Encerra o Docker inteiro. Encerrar mesmo assim?")
-        (docker.containers, docker.temporaryContainers) = (12, 1)
-        data.dockerApp = docker
-        let row = try #require(Board(data).groups.flatMap { $0.rows + $0.quiet }.first { $0.id == Board.dockerId })
-        #expect(row.action?.title == "Encerrar" && row.action?.effect == .end && row.action?.isRecommended == false)
-        #expect(row.action?.confirmation == "Para 12 containers. 1 container temporário será apagado, e para voltar é preciso abrir o Docker e subir as stacks. Encerrar mesmo assim?")
-        #expect(data.target(of: row) == .app(docker))
+        #expect(app.quittingWarning == "Encerra o Docker inteiro. Encerrar mesmo assim?" && app.restartingWarning == "O Docker fecha e abre de novo. Reiniciar?")
+        (app.containers, app.temporaryContainers) = (12, 1)
+        data.dockerApp = app
+        let row = try docker(data, Arrangement())
+        #expect(row.parts.map(\.title) == ["db", "Memória guardada", "Docker inteiro"] && row.parts.map(\.bytes) == [500, 1000, 1500])
+        #expect(row.parts.map(\.action?.title) == ["Parar", "Reiniciar", "Encerrar"] && row.parts.allSatisfy { $0.action?.effect == .end && $0.action?.isRecommended != true || $0.kind == .stack })
+        #expect(row.parts[0].detail == "c " + Format.size(500))
+        #expect(row.parts[1].action?.confirmation == "12 containers param e sobem de novo, menos 1 temporário, que será apagado. Quem depende deles espera enquanto isso. Reiniciar mesmo assim?")
+        #expect(row.parts[2].action?.confirmation == "Para 12 containers. 1 container temporário será apagado, e para voltar é preciso abrir o Docker e subir as stacks. Encerrar mesmo assim?")
+        #expect(data.target(of: row.parts[1]) == .restartDocker(app) && data.target(of: row.parts[2]) == .app(app))
+        // A IA e a confirmação enxergam os itens de dentro, sem repetir a stack do projeto.
+        let ids = Board.catalog(data).map(\.row.id)
+        #expect(ids.contains(Board.dockerMemoryId) && ids.contains(Board.dockerId) && !ids.contains(row.id) && Set(ids).count == ids.count)
+    }
+
+    @Test func backgroundOpensIntoProgramsThatCanBeEnded() throws {
+        func item(_ name: String, _ megabytes: UInt64, _ kind: BackgroundItem.Kind = .program) -> BackgroundItem {
+            BackgroundItem(kind: kind, name: name, path: "/x/" + name, roots: [.init(pid: 7, startedAt: now - hour)], processCount: 2, memoryBytes: megabytes << 20, cpuPercent: nil, startedAt: now - hour)
+        }
+        var data = sample()
+        #expect(!Board(data).groups.flatMap { $0.rows + $0.quiet }.contains { $0.id == "segundo-plano" })
+        data.background.items = [item("iPhone 17 Pro", 900, .simulator(udid: "U")), item("GoogleUpdater", 160), item("adb", 3), item("deno", 1)]
+        (data.background.memoryBytes, data.background.asideBytes) = (1064 << 20, 4 << 30)
+        let row = try #require(Board(data).groups.flatMap { $0.rows + $0.quiet }.first { $0.id == "segundo-plano" })
+        #expect(row.detail == "1 simulador ligado · 3 programas" && row.action?.effect == .open)
+        #expect(row.parts.map(\.title) == ["iPhone 17 Pro", "GoogleUpdater"] && row.parts.map(\.action?.title) == ["Desligar", "Encerrar"])
+        #expect(row.parts.map(\.detail) == ["simulador ligado há 1 h · 2 processos", "no ar há 1 h · 2 processos"])
+        #expect(row.parts.allSatisfy { $0.action?.confirmation != nil })
+        #expect(row.footnote?.hasPrefix("Mais 2 programas pequenos, 4 MB. Fora desta conta: 4,") == true)
+        #expect(data.target(of: row.parts[0]) == .background(data.background.items[0]))
+    }
+
+    @Test func unreadUsageIsNotTakenAsIdleMemory() throws {
+        var data = sample()
+        data.docker = Background(memoryBytes: 1500, processCount: 3)
+        data.dockerApp = app("Docker", memory: 9)
+        data.projects[0].sessions = []
+        data.projects[0].stacks[0].containers[0].memoryBytes = nil
+        let row = try docker(data)
+        #expect(row.detail == "medindo os containers" && row.parts[1].detail == "medindo os containers" && row.parts[1].bytes == nil && row.parts[0].presence == nil)
+        data.projects[0].stacks = []
+        data.warnings = ["Docker ausente ou parado"]
+        #expect(try docker(data).detail == "o Docker não respondeu")
+    }
+
+    /// Encerrar o Docker passa por três retratos: no ar, mudo com os processos ainda vivos e sem nada.
+    @Test func dockerKeepsItsFeedbackWhileItShutsDown() throws {
+        var data = sample()
+        data.docker = Background(memoryBytes: 9 << 30, processCount: 3)
+        data.dockerApp = app("Docker", memory: 9)
+        func held(_ board: Board) -> Bool { board.groups.flatMap { $0.rows + $0.quiet }.flatMap(\.parts).contains { $0.id == Board.dockerId } }
+        let first = Board(data)
+        #expect(held(first))
+        data.projects = data.projects.map { var project = $0; project.stacks = []; return project }
+        data.dockerApp = nil
+        let second = Board(data, holding: [Board.dockerId], previous: first)
+        #expect(held(second))
+        data.docker = nil
+        #expect(held(Board(data, holding: [Board.dockerId], previous: second)))
+    }
+
+    /// Ao terminar, o item some do retrato, mas o retorno e o "desfazer" precisam continuar onde ele estava.
+    @Test func partWithAnActionStaysUntilItsFeedbackLeaves() throws {
+        var data = sample()
+        let item = BackgroundItem(kind: .simulator(udid: "U"), name: "iPhone", path: "/s", roots: [], processCount: 1, memoryBytes: 9 << 20, cpuPercent: nil, startedAt: now)
+        var other = item
+        (other.kind, other.name) = (.program, "adb")
+        func parts(_ board: Board) -> [String]? { board.groups.flatMap { $0.rows + $0.quiet }.first { $0.id == "segundo-plano" }?.parts.map(\.title) }
+        data.background.items = [item, other]
+        let before = Board(data), id = Board.rowId(item)
+        data.background.items = [other]
+        #expect(parts(Board(data, holding: [id], previous: before)) == ["iPhone", "adb"])
+        #expect(parts(Board(data, previous: before)) == ["adb"])
+        // A linha muda de recolhida para à vista com a pergunta aberta dentro dela.
+        data.apps = (1...6).map { app("App\($0)", memory: UInt64($0) << 30) }
+        (data.background.items, data.background.memoryBytes) = ([item, other], 18 << 20)
+        let folded = Board(data)
+        #expect(folded.groups.last?.quiet.contains { $0.id == "segundo-plano" } == true)
+        data.apps = []
+        #expect(Board(data, holding: [id], previous: folded).groups.flatMap { $0.rows + $0.quiet }.filter { $0.id == "segundo-plano" }.count == 1)
+        data.background.items = []
+        #expect(parts(Board(data, holding: [id], previous: before))?.contains("iPhone") == true)
+        #expect(parts(Board(data, previous: before)) == nil)
     }
 }
 

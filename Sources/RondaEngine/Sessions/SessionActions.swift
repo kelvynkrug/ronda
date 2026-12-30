@@ -240,5 +240,5 @@ extension AgentSession {
         return warnings.isEmpty ? nil : warnings.joined(separator: ". ")
     }
 
-    var closingWarning: String? { closingRisk.map { $0 + (isResumable ? ". Hibernar mesmo assim?" : ". Encerrar mesmo assim?") } }
+    var closingWarning: String? { closingRisk.map { $0 + (isResumable ? ". Fechar mesmo assim?" : ". Encerrar mesmo assim?") } }
 }

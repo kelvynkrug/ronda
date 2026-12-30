@@ -12,7 +12,7 @@ struct HistoryView: View {
             } else {
                 VStack(spacing: 6) {
                     Text(monitor.history == nil ? "Não foi possível ler o histórico" : "Nada por aqui ainda").font(.system(size: 13, weight: .semibold))
-                    Text(monitor.history == nil ? "As ações ficam bloqueadas até o arquivo voltar a abrir." : "O que você parar, hibernar ou apagar aparece aqui, com como desfazer.")
+                    Text(monitor.history == nil ? "As ações ficam bloqueadas até o arquivo voltar a abrir." : "O que você fechar, parar ou apagar aparece aqui, com como desfazer.")
                         .font(.system(size: 12)).foregroundStyle(Theme.mudo).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)

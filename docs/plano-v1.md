@@ -84,7 +84,7 @@ Parar stack:
 Hibernar sessão:
 
 1. Relê o processo pelo pid e pelo início. Ocupada, rodando comando, esperando resposta ou com comando deixado aberto pede confirmação. Se ela abriu o daemon que mantém outra sessão viva, recusa: não há garantia de que a outra sobreviva.
-2. "Hibernar" só aparece quando há id e a transcrição existe em `<conta>/projects/<cwd codificado>/<id>.jsonl`. Sem isso (Codex, processo sem arquivo) o botão é "Encerrar" e a confirmação avisa que não há retomada automática.
+2. "Fechar" (na v1, "Hibernar") só aparece quando há id e a transcrição existe em `<conta>/projects/<cwd codificado>/<id>.jsonl`. Sem isso (Codex, processo sem arquivo) o botão é "Encerrar" e a confirmação avisa que não há retomada automática.
 3. O que é encerrado: a árvore da sessão, menos o `claude daemon`, menos outras sessões e menos todo processo que sustenta outra sessão. Verificado: o daemon das sessões em segundo plano é filho de uma sessão interativa comum, e encerrar a árvore inteira derrubaria as demais. A Ronda e os pais dela nunca entram.
 4. TERM no processo da sessão e espera de até 5 s. TERM no que sobrou e mais 2 s. KILL no resto. Antes de cada sinal, confere pid e início.
 5. Sessão em segundo plano: `claude stop <jobId>` com a pasta da conta, em vez de sinais.
@@ -175,6 +175,7 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 |---|---|---|
 | Presença: ativa, em pausa ou fora de uso, com estado também para o Codex | `Board.swift`, `CodexConversation.swift`, `ItemRow.swift` | Teste por estado e captura com dados reais |
 | Docker e Segundo plano abrem em itens com ação | `Board.swift`, `BackgroundCollector.swift`, `BackgroundActions.swift`, `AppActions.swift` | Nada que sustente terminal, sessão ou app é oferecido; ações testadas só com processos do próprio teste e Docker de mentira |
+| "Hibernar" vira "Fechar": o nome não dizia que a sessão encerra e a conversa fica salva. Sem retomada, segue "Encerrar" | `Board.swift`, `Actions.swift` | O retorno diz "conversa salva" e traz "Retomar" |
 | Apagar só a pasta da worktree fora da main | `WorktreeActions.swift`, `WorktreeSheet.swift` | Teste em repositório temporário: a branch guarda os commits e a pasta volta igual |
 
 ## Revisão

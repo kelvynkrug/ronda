@@ -149,7 +149,7 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Ação | Como | Salvaguarda |
 |---|---|---|
 | Parar stack | `docker stop` nos containers do label | Mostra progresso; não remove containers nem volumes; desfazer sobe os mesmos containers |
-| Hibernar sessão | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Ficam de fora o `claude daemon` e outras sessões. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` na mesma pasta e conta. Sessão ocupada, com comando aberto ou sem retomada pede confirmação. A que mantém outra em segundo plano não tem botão |
+| Fechar sessão (na v1, "Hibernar") | Guarda ID, cwd, conta, nome e última atividade no histórico. Depois encerra a árvore de processos percorrendo por processo pai (TERM, e KILL para o que sobrar), porque filhos como `zsh` rodam em grupo próprio e sobrariam como órfãos. Ficam de fora o `claude daemon` e outras sessões. Confere o início do processo contra o arquivo da sessão para não acertar um PID reutilizado | "Retomar" abre `claude --resume <id>` na mesma pasta e conta. Sessão ocupada, com comando aberto ou sem retomada pede confirmação. A que mantém outra em segundo plano não tem botão |
 | Apagar worktree morta ou vazia | Pasta para a Lixeira e registro retirado do git | Estado recalculado antes e conferido depois de mover; a branch continua existindo; arquivos ignorados pedem confirmação; desfazer restaura da Lixeira |
 | Apagar só a pasta | Na folha da worktree viva, ou da que não dá para comparar com a main, quando tudo nela está em commit na própria branch | Sempre pergunta. Recusa com arquivo solto, commit fora de branch, outro repositório dentro ou processo aberto. A pasta vai para a Lixeira e a branch guarda os commits; desfazer restaura |
 | Fechar app | Pedido de saída igual ao ⌘Q, em app do Dock ou da barra de menu | Nunca força. App com sessão de agente dentro e app de barra de menu pedem confirmação. Serviço que outro programa mantém e app do macOS que o sistema reabre só explicam o motivo. Se ele continuar aberto, nada vai para o histórico. Desfazer abre de novo |
@@ -168,7 +168,7 @@ Uma tarefa é uma worktree mais o que está pendurado nela: sessões com cwd den
 
 1. Para cada worktree com branch enviada, o app consulta o PR pelo `gh` (com cache e só com o popover aberto). O nome de branch que nunca foi enviada não sai da máquina.
 2. O cartão "Tarefa concluída" aparece quando a worktree está no estado "morta" ou "concluída com sessão aberta" e ainda há sessão ou stack pendurada nela. Com PR, mostra o número e há quanto tempo foi mergeado. Sem PR, vale a prova pelo conteúdo ("já na main"). Nome de branch igual não basta, porque nomes são reutilizados.
-3. Antes de tocar em qualquer coisa, a worktree é conferida: hibernar a sessão para depois não poder apagar a pasta seria à toa. Um clique hiberna as sessões, para as stacks da worktree e apaga a worktree, nessa ordem, mostrando cada passo.
+3. Antes de tocar em qualquer coisa, a worktree é conferida: fechar a sessão para depois não poder apagar a pasta seria à toa. Um clique fecha as sessões, para as stacks da worktree e apaga a worktree, nessa ordem, mostrando cada passo.
 4. Se algum passo falhar, os seguintes não rodam e o cartão mostra onde parou.
 
 Sem `gh` autenticado, só se perde a prova pelo PR. O resto do app segue normal.
@@ -201,7 +201,7 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 ### Conversa
 
 1. "Pergunte ou peça algo à Ronda" fica no pé da lista e abre a conversa (⌘K). Vazia, ela oferece três perguntas prontas.
-2. O usuário pode tirar dúvida ("perco a conversa se hibernar?") ou pedir ("libera o que está parado"). Uma pergunta por vez, e dá para parar. Esc para a pergunta em curso e, sem ela, volta para a lista.
+2. O usuário pode tirar dúvida ("perco a conversa se fechar?") ou pedir ("libera o que está parado"). Uma pergunta por vez, e dá para parar. Esc para a pergunta em curso e, sem ela, volta para a lista.
 3. Cada pergunta leva um retrato novo e as três últimas trocas, para a IA não responder sobre um estado que já mudou.
 4. A IA não escolhe a ação. Ela aponta até cinco itens do retrato e diz o motivo, e cada item tem uma ação só, a do botão dele na lista. Id que não foi enviado, repetido ou sem ação é descartado. Pode apontar também o lote "Liberar o que está parado" e uma tarefa concluída.
 5. O cartão mostra estado, risco e botão lidos do app na hora, e o motivo da IA à parte. O clique passa pelo mesmo caminho da lista, com a mesma pergunta quando há risco. Nada roda sem clique, e só a última resposta tem botões.

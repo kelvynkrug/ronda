@@ -62,10 +62,12 @@ import SwiftUI
 /// Cada momento de uma ação, para conferir o visual sem executar nada.
 private struct ActivitySamples: View {
     private let entry = HistoryEntry(title: "padaria", detail: "", undo: .startStack(containers: []))
+    private let session = HistoryEntry(title: "", detail: "", undo: .resumeSession(try! JSONDecoder().decode(SessionTicket.self, from: Data(#"{"sessionId":"","cwd":"","configDir":""}"#.utf8))))
 
     var body: some View {
         VStack(spacing: 6) {
-            row(.confirming("Está trabalhando agora. Encerrar?"), "terminal", "Projeto Acme", "Hibernar")
+            row(.confirming("Está trabalhando agora. Fechar mesmo assim?"), "terminal", "Projeto Acme", "Fechar")
+            row(.done("Fechada · conversa salva · liberou até 491 MB", undo: session), "terminal", "Projeto Acme", "")
             row(.confirming("Vão junto arquivos fora do git: cache/, .env, config/local.json e mais 2. Apagar?"), "arrow.triangle.branch", "feat/cupom", "Apagar")
             row(.confirming("Está esperando você. A conversa não pode ser retomada pela Ronda. Encerrar?"), "terminal", "Sessão Codex", "Encerrar")
             row(.running("Parando, 3 de 12"), "shippingbox", "padaria · 12 containers", "")

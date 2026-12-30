@@ -54,8 +54,8 @@ struct Actions: Sendable {
             let ticket = current.isResumable ? current.sessionId.flatMap { id in
                 current.projectDirectory.flatMap { cwd in current.configDir.map { SessionTicket(sessionId: id, cwd: cwd, configDir: $0, host: current.host) } }
             } : nil
-            let detail = (ticket == nil ? "Sessão encerrada" : "Sessão hibernada") + " · liberou até \(Format.size(current.memoryBytes))"
-            await progress(ticket == nil ? "Encerrando" : "Hibernando")
+            let detail = (ticket == nil ? "Sessão encerrada" : "Fechada · conversa salva") + " · liberou até \(Format.size(current.memoryBytes))"
+            await progress(ticket == nil ? "Encerrando" : "Fechando")
             return try await record(HistoryEntry(title: current.name ?? "Sessão", detail: detail, undo: ticket.map(Undo.resumeSession) ?? .none)) { _ in
                 try await sessions.close(current)
             }

@@ -179,7 +179,7 @@ extension Snapshot {
 
 extension Batch {
     static func step(_ session: AgentSession) -> Step {
-        Step(id: Board.rowId(session), kind: .session, title: session.displayName, verb: session.isResumable ? "hibernar" : "encerrar",
+        Step(id: Board.rowId(session), kind: .session, title: session.displayName, verb: session.isResumable ? "fechar" : "encerrar",
              bytes: session.memoryBytes, risk: session.closingRisk, target: .session(session))
     }
 
@@ -234,7 +234,7 @@ extension Actions {
         return batch
     }
 
-    /// Confere a worktree antes de encerrar qualquer coisa: hibernar a sessão para depois não poder apagar seria à toa.
+    /// Confere a worktree antes de encerrar qualquer coisa: fechar a sessão para depois não poder apagar seria à toa.
     private func refusal(of batch: Batch) async -> String? {
         let targets = batch.steps.map(\.target)
         guard case .worktree(let worktree)? = targets.last else { return nil }

@@ -184,9 +184,9 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
 
     @Test func onlySafeActionsAreRecommendedAndRiskAsksFirst() throws {
         let idle = try #require(board([session(1)]).groups[0].rows[0].action)
-        #expect(idle.title == "Hibernar" && idle.isRecommended && idle.confirmation == nil)
+        #expect(idle.title == "Fechar" && idle.isRecommended && idle.confirmation == nil)
         let running = try #require(board([session(1, status: "shell")]).groups[0].rows[0].action)
-        #expect(!running.isRecommended && running.confirmation == "Tem um comando rodando. Hibernar mesmo assim?")
+        #expect(!running.isRecommended && running.confirmation == "Tem um comando rodando. Fechar mesmo assim?")
         var holder = session(1)
         holder.backgroundSession = "outra"
         guard case .explain? = board([holder]).groups[0].rows[0].action?.effect else { Issue.record("não pode ser encerrada"); return }

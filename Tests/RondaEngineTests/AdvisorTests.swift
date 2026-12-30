@@ -195,7 +195,7 @@ private actor Heard {
         guard case .answered(let text, let suggestions, .claude)? = conversation.turns.last?.state else { Issue.record("sem resposta"); return }
         #expect(text == "certo" && conversation.turns.last?.question == "o que sai?")
         #expect(suggestions.map(\.id) == [Board.rowId(session(1, "a")), Board.rowId(session(2, "b"))])
-        #expect(suggestions.allSatisfy { $0.reason == "linha quebrada" && $0.action == "hibernar" })
+        #expect(suggestions.allSatisfy { $0.reason == "linha quebrada" && $0.action == "fechar" })
     }
 
     @Test func eachQuestionTakesTheStateOfNowAndTheEndOfTheTalk() async throws {

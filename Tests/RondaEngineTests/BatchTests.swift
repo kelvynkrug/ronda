@@ -196,13 +196,13 @@ private final class TaskBench {
         #expect(text.hasPrefix("Tarefa fechada"))
         #expect(!bench.isSessionAlive && !bench.isStackUp && FileManager.default.fileExists(atPath: bench.trashed))
         let entries = try await bench.actions.history.entries()
-        #expect(entries.map(\.detail).map { $0.prefix(8) } == ["Na Lixei", "Stack pa", "Sessão h"])
+        #expect(entries.map(\.detail).map { $0.prefix(8) } == ["Na Lixei", "Stack pa", "Fechada "])
         #expect(entries.filter { !$0.canUndo }.isEmpty)
         _ = try await bench.actions.undo(entries[0])
         #expect(try await bench.box.git("status", "--porcelain", in: bench.box.worktree) == "")
     }
 
-    /// Hibernar a sessão para depois não conseguir apagar a pasta seria à toa.
+    /// Fechar a sessão para depois não conseguir apagar a pasta seria à toa.
     @Test func touchesNothingWhenTheWorktreeWouldBeRefused() async throws {
         let bench = try await TaskBench()
         try bench.box.write("novo.txt", "x", in: bench.box.worktree)

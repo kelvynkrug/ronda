@@ -231,7 +231,7 @@ public struct Board: Sendable, Equatable {
             return Row(
                 id: "\(command.name)#\(twin)", kind: .repeated, title: command.name,
                 detail: "\(command.copies) cópias em \(command.sessionPids.count) sessões", tone: .quiet, bytes: command.memoryBytes,
-                help: "Cada sessão abre a própria cópia. O peso já está somado nas sessões, e hibernar uma delas encerra a cópia dela."
+                help: "Cada sessão abre a própria cópia. O peso já está somado nas sessões, e fechar uma delas encerra a cópia dela."
             )
         }, previous?.repeated)
 
@@ -521,13 +521,13 @@ public struct Board: Sendable, Equatable {
             detail: ([state] + (session.name == nil ? [] : [agent]) + (session.kind == "bg" ? ["segundo plano"] : [])).joined(separator: " · "),
             tone: tone, presence: presence, bytes: session.memoryBytes, cpu: session.cpuPercent, since: session.isRunning ? nil : session.lastActivity ?? session.startedAt, provider: Provider(session.agent),
             help: [session.cwd.map(short), session.host.map { "aberta em \($0)" }, "pid \(session.pid)"].compactMap(\.self).joined(separator: ", ")
-                + (session.backgroundSession.map { "\nNão dá para encerrar agora: mantém aberta a sessão em segundo plano \($0)." } ?? ""),
+                + (session.backgroundSession.map { "\nNão dá para fechar agora: mantém aberta a sessão em segundo plano \($0)." } ?? ""),
             action: session.backgroundSession.map {
-                Action(title: "Ver", effect: .explain("Mantém aberta a sessão em segundo plano \($0). Encerre aquela primeiro, e esta passa a poder ser encerrada"), help: "Por que não dá para encerrar agora")
+                Action(title: "Ver", effect: .explain("Mantém aberta a sessão em segundo plano \($0). Feche aquela primeiro, e esta passa a poder ser fechada"), help: "Por que não dá para fechar agora")
             } ?? Action(
-                title: session.isResumable ? "Hibernar" : "Encerrar", isRecommended: session.isStale(at: now) && session.closingWarning == nil,
+                title: session.isResumable ? "Fechar" : "Encerrar", isRecommended: session.isStale(at: now) && session.closingWarning == nil,
                 confirmation: session.closingWarning,
-                help: session.isResumable ? "Encerra a sessão e o que ela abriu. A conversa fica salva para retomar." : "Encerra a sessão e o que ela abriu."
+                help: session.isResumable ? "Fecha a sessão e o que ela abriu. A conversa fica salva para retomar pelo Histórico." : "Encerra a sessão e o que ela abriu. A Ronda não tem como retomar a conversa."
             )
         )
     }

@@ -292,7 +292,7 @@ private struct FakeDocker {
         session.isResumable = true
         #expect(session.closingWarning == nil)
         session.status = "waiting"
-        #expect(session.closingWarning == "Está esperando você. Hibernar mesmo assim?")
+        #expect(session.closingWarning == "Está esperando você. Fechar mesmo assim?")
         session.isResumable = false
         #expect(session.closingWarning == "Está esperando você. A conversa não pode ser retomada pela Ronda. Encerrar mesmo assim?")
     }

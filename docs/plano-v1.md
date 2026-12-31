@@ -41,7 +41,7 @@ Objetivo: o app abre na barra de menu e mostra o mesmo que a CLI, com a interfac
 | 1.3 | Ícone de chave com ponto de estado | `MenuBarIcon.swift` | Ponto muda entre âmbar e verde |
 | 1.4 | Fachada observável: amostra a cada 2 s com o popover aberto, uma leve por minuto fechado, varredura de worktrees ao abrir. Mantém um `docker stats` contínuo com o popover aberto e mede ociosidade por CPU entre amostras para sessões sem arquivo | `RondaMonitor.swift`, `Staleness.swift` | Com o popover fechado, o app fica perto de 0% de CPU |
 | 1.5 | Cabeçalho: memória em uso, pressão, selo de liberável, barra por projeto | `HeaderView.swift` | Números batem com a CLI |
-| 1.6 | Grupos e linhas com ícone, estado, peso e microbarra | `Board.swift` (texto e ordem das linhas, testável), `ProjectGroupView.swift`, `ItemRow.swift` | Visual confere com `prototipo.html?v=D` |
+| 1.6 | Grupos e linhas com ícone, estado, peso e microbarra | `Board.swift` (texto e ordem das linhas, testável), `ProjectGroupView.swift`, `ItemRow.swift` | Visual confere com o protótipo aprovado |
 | 1.7 | Seção de órfãos, só leitura, com "manter sempre" | `OrphansView.swift` | Item silenciado não volta |
 | 1.8 | Script de build e instalação | `scripts/build-app.sh` | `--install` coloca o app em `/Applications` e abre |
 

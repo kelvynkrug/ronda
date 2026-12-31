@@ -2,7 +2,7 @@
 
 App pessoal de barra de menu para macOS que mostra o que está pesando na máquina por projeto (sessões de agente, Docker e worktrees) e permite encerrar, parar ou apagar com um clique.
 
-Data: 29/12/2026, com a interface redesenhada em 30/12/2026. O protótipo `prototipo/prototipo.html?v=D` fica como registro das ideias.
+Data: 29/12/2026, com a interface redesenhada em 30/12/2026.
 
 ## Problema
 

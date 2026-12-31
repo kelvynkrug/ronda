@@ -10,6 +10,8 @@ enum ActionTarget: Sendable, Equatable {
     case background(BackgroundItem)
     /// Um processo de dentro de uma linha.
     case process(ProcessItem)
+    /// Todas as cópias de um MCP, uma por sessão.
+    case copies(String, [ProcessItem])
     case container(DockerContainer, DockerStack)
     case tab(BrowserTab, browser: Int32)
     /// Apagar só a pasta de uma worktree cujo trabalho está em commit na própria branch, mesmo fora da main.
@@ -127,6 +129,12 @@ struct Actions: Sendable {
             return try await record(HistoryEntry(title: current.name, detail: "Processo encerrado · liberou até \(Format.size(current.memoryBytes))", undo: .none)) { _ in
                 try await processes.end(current)
             }
+        case .copies(let name, let shown):
+            let total = shown.reduce(0) { $0 + $1.memoryBytes }
+            let detail = Format.count(shown.count, "cópia encerrada", "cópias encerradas") + " · liberou até \(Format.size(total))"
+            return try await record(HistoryEntry(title: name, detail: detail, undo: .none)) { _ in
+                try await processes.end(shown) { await progress("Encerrando, \($0) de \(shown.count)") }
+            }
         case .container(let shown, let stack):
             let current = try await stacks.check(shown, in: stack, accepted: accepted)
             await progress("Parando")
@@ -236,6 +244,10 @@ extension Snapshot {
         if let app = apps.first(where: { Board.rowId($0) == row.id }) { return .app(app) }
         if let item = background.items.first(where: { Board.rowId($0) == row.id }) { return .background(item) }
         if let item = process(row.id) { return .process(item) }
+        if let command = repeatedCommands.first(where: { Board.rowId($0) == row.id }) {
+            let items = copies(of: command).map(\.item).filter { $0.question != nil }
+            return items.isEmpty ? nil : .copies(command.name, items)
+        }
         if let found = container(row.id) { return .container(found.container, found.stack) }
         for project in projects {
             if let stack = project.stacks.first(where: { Board.rowId($0) == row.id }) { return .stack(stack) }

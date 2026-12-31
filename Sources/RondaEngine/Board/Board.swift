@@ -244,26 +244,25 @@ public struct Board: Sendable, Equatable {
         peakDisk = all.map { $0.amount(.disk) }.max() ?? 0
         peakCPU = all.map { $0.amount(.cpu) }.max() ?? 0
 
-        let sessions = snapshot.projects.flatMap(\.sessions), repeatedBefore = Dictionary((previous?.repeated ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        repeated = Self.stable(snapshot.repeatedCommands.enumerated().map { index, command in
-            // Comandos diferentes podem ter o mesmo nome curto.
-            let twin = snapshot.repeatedCommands[..<index].filter { $0.name == command.name }.count
+        let repeatedBefore = Dictionary((previous?.repeated ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        repeated = Self.stable(snapshot.repeatedCommands.map { command in
+            let id = Self.rowId(command), copies = snapshot.copies(of: command)
             var row = Row(
-                id: "\(command.name)#\(twin)", kind: .repeated, title: command.name,
+                id: id, kind: .repeated, title: command.name,
                 detail: "\(command.copies) cópias em \(command.sessionPids.count) sessões", tone: .quiet, bytes: command.memoryBytes,
-                help: "Cada sessão abre a própria cópia. O peso já está somado nas sessões, e fechar uma delas encerra a cópia dela."
+                help: "Cada sessão abre a própria cópia. O peso já está somado nas sessões, e fechar uma delas encerra a cópia dela.",
+                action: Self.ending(command, copies)
             )
-            // Aqui o que importa é de quem é cada cópia.
-            let copies = sessions.flatMap { session in
-                (snapshot.inside[Self.rowId(session)] ?? []).filter { command.pids.contains($0.pid) }.map { item in
+            row.opens = !copies.isEmpty
+            if open.contains(id) {
+                // Aqui o que importa é de quem é cada cópia.
+                row.parts = copies.map { session, item in
                     var copy = Self.row(item, now)
                     (copy.title, copy.provider) = (session.displayName, Provider(session.agent))
                     return copy
-                }
+                }.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
             }
-            row.opens = !copies.isEmpty
-            if open.contains(row.id) { row.parts = copies.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) } }
-            return settled(row, repeatedBefore[row.id])
+            return settled(row, repeatedBefore[id])
         }, previous?.repeated)
 
         // Encerrada a penúltima cópia, o comando deixa de ser repetido, e o retorno ainda precisa de onde aparecer.
@@ -525,6 +524,28 @@ public struct Board: Sendable, Equatable {
         )
     }
 
+    /// Encerra as cópias de uma vez, dizendo quem fica sem a ferramenta.
+    private static func ending(_ command: RepeatedCommand, _ copies: [(session: AgentSession, item: ProcessItem)]) -> Action {
+        var reason = "Para liberar, feche as sessões que o abriram"
+        if case .stays(let text)? = copies.first?.item.fate { reason = text }
+        let copies = copies.filter { $0.item.question != nil }
+        guard !copies.isEmpty else {
+            return Action(title: "Ver", effect: .explain(reason), help: "Por que não dá para encerrar por aqui")
+        }
+        func names(_ sessions: [AgentSession]) -> String {
+            var seen = Set<Int32>()
+            let all = sessions.filter { seen.insert($0.pid).inserted }.map(\.displayName), hidden = all.count - 3
+            return (all.prefix(3) + (hidden > 0 ? ["mais \(hidden)"] : [])).formatted(.list(type: .and).locale(Locale(identifier: "pt_BR")))
+        }
+        let sessions = copies.map(\.session), working = sessions.filter(\.isRunning)
+        return Action(
+            title: "Encerrar",
+            confirmation: "\(names(sessions)) \(Set(sessions.map(\.pid)).count == 1 ? "pode" : "podem") ficar sem \(command.name) até reabrir a sessão. "
+                + (working.isEmpty ? "" : "Trabalhando agora: \(names(working)). ") + "Encerrar \(Format.count(copies.count, "cópia", "cópias"))?",
+            help: "Encerra as cópias de uma vez, com pergunta antes. As sessões continuam abertas."
+        )
+    }
+
     private static func row(_ item: BackgroundItem, _ now: Date) -> Row {
         let isSimulator = item.kind != .program, processes = Format.count(item.processCount, "processo", "processos"), age = Format.elapsed(from: item.startedAt, to: now)
         return Row(
@@ -669,6 +690,7 @@ public struct Board: Sendable, Equatable {
         worktree.ignoredSummary.map { "Vão junto arquivos fora do git: \($0). Apagar?" }
     }
 
+    static func rowId(_ command: RepeatedCommand) -> String { "\(command.name)#\(command.fingerprint)" }
     static func rowId(_ stack: DockerStack) -> String { "stack|\(stack.name)" }
     static func rowId(_ session: AgentSession) -> String { "sessao|\(session.pid)|\(session.startedAt.timeIntervalSince1970)" }
     static func rowId(_ app: MachineApp) -> String { "app|\(app.pid)|\(app.startedAt.timeIntervalSince1970)" }

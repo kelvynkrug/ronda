@@ -519,6 +519,41 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         #expect(load.diskTotalBytes.map { $0 > load.diskFreeBytes ?? .max } == true)
     }
 
+    @Test func memoryCountsDockerOnceAndLeavesOutRepeatedCommandsAndSystemProcesses() {
+        let gb: UInt64 = 1 << 30
+        let container = DockerContainer(id: "1", name: "db", startedAt: now, memoryBytes: gb, cpuPercent: 0)
+        let stack = DockerStack(name: "db", path: nil, containers: [container])
+        let project = Project(name: "p", path: nil, sessions: [session(1, memory: 2 * gb)], stacks: [stack], worktrees: [])
+        var data = snapshot([project], apps: [app("Chrome", memory: gb)])
+        data.memory.totalBytes = 16 * gb
+        data.memory.usedBytes = 12 * gb
+        data.docker = Background(memoryBytes: 3 * gb)
+        data.background = Background(memoryBytes: gb, asideBytes: 2 * gb)
+        data.orphans = [Orphan(pid: 4, name: "tool", cwd: nil, startedAt: now, memoryBytes: gb)]
+        data.repeatedCommands = [RepeatedCommand(name: "mcp", copies: 2, memoryBytes: gb, sessionPids: [1], pids: [2, 3])]
+        let info = data.gauges[0].info
+        #expect(info.contains("12,0 GB de 16,0 GB"))
+        #expect(info.contains("somam 8,0 GB"))
+        #expect(info.contains("macOS") && info.contains("recolhe quando precisa"))
+        data.docker = nil
+        #expect(data.gauges[0].info.contains("somam 6,0 GB"))
+    }
+
+    @Test func memoryExplainsOnlyTheDifference() {
+        var data = snapshot([], apps: [app("Editor", memory: 80 << 20)])
+        data.memory.totalBytes = 100 << 20
+        data.memory.usedBytes = 60 << 20
+        let info = data.gauges[0].info
+        #expect(info.contains("somam 80 MB"))
+        #expect(info.contains("comprimida") && info.contains("disco"))
+    }
+
+    @Test func missingMemoryOmitsTheSum() {
+        var data = sample()
+        data.memory.usedBytes = 0
+        #expect(data.gauges[0].info == "Sem leitura de memória.")
+    }
+
     @Test func missingReadingIsNotZeroAndPressureRaisesTheColor() {
         var data = sample()
         #expect(data.gauges.map(\.percent) == [60, nil, nil, nil])

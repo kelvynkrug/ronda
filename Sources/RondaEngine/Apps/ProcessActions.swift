@@ -36,6 +36,29 @@ struct ProcessActions: Sendable {
         }
     }
 
+    /// Várias de uma vez, cada uma conferida antes do próprio sinal. Uma que falha não impede as outras.
+    func end(_ items: [ProcessItem], progress: (Int) async -> Void) async throws {
+        var ended = 0, hasSent = false, failure: String?
+        for (index, item) in items.enumerated() {
+            await progress(index + 1)
+            let current: ProcessItem
+            do { current = try check(item, accepted: item.question) } catch let error as ActionError {
+                failure = failure ?? (error.needsConfirmation ? "mudou agora há pouco, confira de novo" : error.message)
+                continue
+            }
+            do {
+                try await end(current)
+                ended += 1
+            } catch let error as NothingChanged { failure = failure ?? error.message } catch let error as ActionError {
+                hasSent = true
+                failure = failure ?? error.message
+            }
+        }
+        guard let failure else { return }
+        guard ended > 0 || hasSent else { throw NothingChanged(message: failure) }
+        throw ActionError("\(ended) de \(items.count) encerradas: \(failure)")
+    }
+
     func end(_ item: ProcessItem) async throws {
         let before = ProcessTree(processes())
         guard let root = before.byPid[item.pid], root.startedAt == item.startedAt else { throw NothingChanged(message: "já foi encerrado") }

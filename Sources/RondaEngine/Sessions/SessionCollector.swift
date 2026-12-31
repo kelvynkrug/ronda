@@ -150,7 +150,7 @@ public enum SessionCollector {
             guard pids.count > 1, let first = group.first else { return nil }
             return RepeatedCommand(
                 name: displayName(of: first.process), copies: group.count,
-                memoryBytes: group.reduce(0) { $0 + $1.bytes }, sessionPids: pids.sorted(), pids: Set(group.map(\.process.pid))
+                memoryBytes: group.reduce(0) { $0 + $1.bytes }, sessionPids: pids.sorted(), pids: Set(group.map(\.process.pid)), fingerprint: OrphanCollector.fingerprint(of: first.process)
             )
         }
         return Result(

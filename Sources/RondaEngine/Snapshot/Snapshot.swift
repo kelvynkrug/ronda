@@ -27,6 +27,12 @@ public struct Snapshot: Codable, Sendable, Equatable {
         return inside.values.lazy.flatMap(\.self).first { $0.id == id }
     }
 
+    func copies(of command: RepeatedCommand) -> [(session: AgentSession, item: ProcessItem)] {
+        projects.flatMap(\.sessions).flatMap { session in
+            (inside[Board.rowId(session)] ?? []).filter { command.pids.contains($0.pid) }.map { (session, $0) }
+        }
+    }
+
     func container(_ id: String) -> (container: DockerContainer, stack: DockerStack)? {
         for stack in projects.flatMap(\.stacks) { if let container = stack.containers.first(where: { Board.rowId($0) == id }) { return (container, stack) } }
         return nil
@@ -175,6 +181,8 @@ public struct RepeatedCommand: Codable, Sendable, Equatable {
     public var sessionPids: [Int32]
     /// Cada cópia, pelo processo dela.
     var pids: Set<Int32> = []
+    /// Separa comandos diferentes com o mesmo nome curto, sem expor os argumentos.
+    var fingerprint = ""
 
     private enum CodingKeys: String, CodingKey { case name, copies, memoryBytes, sessionPids }
 }

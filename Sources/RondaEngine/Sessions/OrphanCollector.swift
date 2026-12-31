@@ -34,7 +34,7 @@ public enum OrphanCollector {
             .sorted { $0.memoryBytes > $1.memoryBytes }
     }
 
-    private static func fingerprint(of process: ProcessSample) -> String {
+    static func fingerprint(of process: ProcessSample) -> String {
         let digest = SHA256.hash(data: Data(([process.path] + process.arguments).joined(separator: "\0").utf8))
         return digest.prefix(6).map { String(format: "%02x", $0) }.joined()
     }

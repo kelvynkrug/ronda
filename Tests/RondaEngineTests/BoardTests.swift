@@ -118,7 +118,7 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
     }
 
     @Test func sameShortNameDoesNotCollide() {
-        let twins = [RepeatedCommand(name: "mcp", copies: 2, memoryBytes: 2, sessionPids: [1, 2]), RepeatedCommand(name: "mcp", copies: 3, memoryBytes: 1, sessionPids: [1, 2])]
+        let twins = [RepeatedCommand(name: "mcp", copies: 2, memoryBytes: 2, sessionPids: [1, 2]), RepeatedCommand(name: "mcp", copies: 3, memoryBytes: 1, sessionPids: [1, 2], fingerprint: "b")]
         #expect(Set(Board(snapshot([], repeated: twins)).repeated.map(\.id)).count == 2)
     }
 

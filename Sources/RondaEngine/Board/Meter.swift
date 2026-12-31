@@ -44,9 +44,20 @@ extension Snapshot {
         let swap = memory.swapUsedBytes > 0 ? "\(Format.size(memory.swapUsedBytes)) já foram para o disco. " : ""
         return Meter(
             kind: .memory, percent: percent, title: "Memória", caption: Format.size(memory.usedBytes), status: status,
-            info: "O que os programas ocupam agora, de \(Format.size(memory.totalBytes)). Quando falta, o Mac usa o disco no lugar e tudo fica mais lento. A soma dos itens passa deste número, porque inclui o que está comprimido ou foi para o disco.",
+            info: percent == nil ? "Sem leitura de memória." : memoryInfo,
             detail: swap + (culprits ?? ""), severity: max(percent ?? 0, floor)
         )
+    }
+
+    private var memoryInfo: String {
+        let sessions = projects.flatMap(\.sessions).reduce(0) { $0 + $1.memoryBytes }
+        let dockerBytes = docker?.memoryBytes ?? projects.flatMap(\.stacks).reduce(0) { $0 + $1.memoryBytes }
+        let programs = apps.reduce(0) { $0 + $1.memoryBytes } + background.memoryBytes
+        let listed = sessions + dockerBytes + programs + orphans.reduce(0) { $0 + $1.memoryBytes }
+        let usage = "O Mac usa \(Format.size(memory.usedBytes)) de \(Format.size(memory.totalBytes)). Os itens da lista somam \(Format.size(listed))."
+        return usage + (listed > memory.usedBytes
+            ? " A soma é maior porque inclui memória comprimida ou que foi para o disco."
+            : " O restante inclui o uso do macOS e memória já liberada pelos apps. O Mac a recolhe quando precisa.")
     }
 
     private func cpuGauge(_ culprits: String?) -> Meter {

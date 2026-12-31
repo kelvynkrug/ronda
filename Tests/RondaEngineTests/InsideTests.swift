@@ -143,8 +143,20 @@ private func app(_ pid: Int32, _ path: String = chrome, _ bundle: String = "com.
     }
 
     @Test func repeatedToolShowsWhoseCopyItIs() throws {
-        let board = Board(snapshot(), open: ["exa#0"]), row = try #require(board.repeated.first)
+        let board = Board(snapshot(), open: ["exa#"]), row = try #require(board.repeated.first)
         #expect(row.parts.map(\.title) == ["Refatorar login"])
+    }
+
+    @Test func repeatedServerEndsEveryCopyAtOnce() throws {
+        let data = snapshot(), row = try #require(Board(data).repeated.first)
+        #expect(row.action?.title == "Encerrar" && row.action?.confirmation?.contains("sem exa até reabrir a sessão") == true)
+        #expect(data.target(of: row) == .copies("exa", [item(7, "exa")]))
+        // Sem cópia que dê para encerrar, a linha explica.
+        var piece = item(7, "exa")
+        piece.fate = .stays("parte do agente")
+        let fixed = snapshot([piece])
+        guard case .explain? = Board(fixed).repeated.first?.action?.effect else { Issue.record("deveria explicar"); return }
+        #expect(fixed.target(of: row) == nil)
     }
 
     @Test func itemInActionStaysAfterItIsGone() throws {
@@ -156,11 +168,11 @@ private func app(_ pid: Int32, _ path: String = chrome, _ bundle: String = "com.
     }
 
     @Test func copyInActionStaysWhenTheCommandIsNoLongerRepeated() throws {
-        let first = Board(snapshot(), open: ["exa#0"]), gone = item(7, "exa").id
+        let first = Board(snapshot(), open: ["exa#"]), gone = item(7, "exa").id
         var after = snapshot([item(8, "vitest")])
         after.repeatedCommands = []
-        #expect(Board(after, holding: [gone], open: ["exa#0"], previous: first).repeated.first?.parts.map(\.id) == [gone])
-        #expect(Board(after, open: ["exa#0"], previous: first).repeated.isEmpty)
+        #expect(Board(after, holding: [gone], open: ["exa#"], previous: first).repeated.first?.parts.map(\.id) == [gone])
+        #expect(Board(after, open: ["exa#"], previous: first).repeated.isEmpty)
     }
 
     @Test func nothingInsideReachesTheAIOrTheJSON() throws {
@@ -207,6 +219,37 @@ private func app(_ pid: Int32, _ path: String = chrome, _ bundle: String = "com.
         try await actions.end(try actions.check(shown, accepted: shown.question))
         #expect(ProcessCollector.startDate(of: children[0]) == nil)
         #expect(ProcessCollector.startDate(of: children[1]) != nil && parent.isRunning)
+    }
+
+    /// Uma cópia que já saiu não impede as outras, e o retorno diz quantas foram.
+    @Test func copiesEndEvenWhenOneIsGone() async throws {
+        let (parent, children) = try family()
+        defer { parent.terminate(); children.forEach { kill($0, SIGKILL) } }
+        let live = try item(children[0], root: parent.processIdentifier)
+        var gone = try item(children[1], root: parent.processIdentifier)
+        gone.startedAt = .distantPast
+        let actions = ProcessActions(sessions: { _ in SessionCollector.Result(sessions: [], repeated: [], ownedPids: []) }, restartWindow: 0)
+        await #expect(throws: ActionError("1 de 2 encerradas: já foi encerrado")) { try await actions.end([gone, live]) { _ in } }
+        #expect(ProcessCollector.startDate(of: children[0]) == nil && ProcessCollector.startDate(of: children[1]) != nil)
+        await #expect(throws: NothingChanged(message: "já foi encerrado")) { try await actions.end([gone]) { _ in } }
+    }
+
+    /// Quem recebeu o sinal e não saiu fica no histórico como falha, e não como se nada tivesse sido feito.
+    @Test func copyThatIgnoresTheSignalIsAFailure() async throws {
+        let parent = Process()
+        parent.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        parent.arguments = ["-e", "$SIG{TERM} = 'IGNORE'; if (!fork) { exec '/bin/sleep', '60' } sleep 60"]
+        try parent.run()
+        var child: Int32?
+        for _ in 0..<50 where child == nil {
+            child = ProcessCollector.collect().first { $0.parent == parent.processIdentifier && $0.path == "/bin/sleep" }?.pid
+            usleep(50_000)
+        }
+        let pid = try #require(child)
+        defer { kill(pid, SIGKILL); kill(parent.processIdentifier, SIGKILL) }
+        let actions = ProcessActions(sessions: { _ in SessionCollector.Result(sessions: [], repeated: [], ownedPids: []) }, patience: 0.5, restartWindow: 0)
+        let shown = try item(pid, root: parent.processIdentifier)
+        await #expect(throws: ActionError("0 de 1 encerradas: ele ainda não saiu, mas recebeu o pedido e pode sair daqui a pouco")) { try await actions.end([shown]) { _ in } }
     }
 
     /// Um pid da conferência que já não é filho dele pode ser de qualquer um.

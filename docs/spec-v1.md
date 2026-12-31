@@ -185,10 +185,23 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Encerrar um processo de dentro de uma linha | TERM nele e nos que ele abriu | Sempre pergunta, dizendo o que para de funcionar. Antes de agir relê tudo, com o mesmo início, caminho e classificação, e recusa se ele passou a sustentar uma sessão ou um terminal. Espera a ação da linha de fora terminar. Nunca força. Sem desfazer |
 | Parar um container | `docker stop` só nele | Pergunta quando a stack tem outros containers ou quando ele é temporário. Desfazer sobe o mesmo container |
 | Fechar aba | Pelo AppleScript, na aba escolhida | Sem pergunta, porque ⇧⌘T no navegador reabre. Confere se a aba ainda está no mesmo site e se ela fechou mesmo. No histórico entra só "Aba do navegador" |
-| Liberar o que está parado | Sessões sem uso há mais de 24 h, stacks no ar há mais de 24 h em projeto sem nenhuma sessão ativa nesse tempo e sem CPU relevante, e worktrees já na main ou vazias há mais de 24 h, de todos os projetos | Mostra a lista antes, e o usuário desmarca o que quiser. O que voltou a ser usado sai da lista antes de rodar. O que tem risco fica de fora, com o motivo |
+| Liberar o que está parado | Sessões e stacks paradas além do prazo das regras (24 h, se o usuário não mudar) e worktrees já na main ou vazias há mais de 24 h, de todos os projetos que não foram poupados | Mostra a lista antes, e o usuário desmarca o que quiser. O que voltou a ser usado sai da lista antes de rodar. O que tem risco fica de fora, com o motivo |
 | Encerrar projeto | As três primeiras para o projeto | Também mostra a lista e deixa desmarcar. Pula worktrees vivas, com trabalho sem commit e de estado desconhecido, e lista o que pulou |
 
 Toda ação recalcula o estado do item antes de executar, porque o popover pode estar desatualizado.
+
+### Regras de limpeza
+
+- Dizem quando algo entra em "Liberar o que está parado". Nada roda sozinho, não há notificação e nenhuma trava afrouxa: o clique confere tudo de novo, pelo prazo com que o item entrou.
+- Prazos de 4 h, 8 h, 1 dia ou 3 dias, um para sessões e um para stacks. Um não depende do outro. O padrão dos dois é 1 dia.
+- Sessão conta da última atividade. A que espera resposta aparece como "esperando você" e fica fora do lote.
+- Stack conta do tempo no ar, sem sessão ativa no projeto nesse tempo e sem CPU relevante. O Docker não diz o último uso, e antes de 1 dia isso não basta: ela pode estar servindo só ao navegador. Num prazo menor, ela só entra se a Ronda viu a rede de todos os containers parada pelo prazo inteiro. Sem isso, vale 1 dia. A que voltou a ser usada dentro do prazo sai da sugestão, mesmo no ar há dias.
+- O botão "Parar" da linha também relê a rede quando a stack aparece parada por um prazo menor que 1 dia. Se ela andou, ou se não deu para ler, pergunta antes.
+- Rede parada não é o mesmo que sem uso: um `docker exec` ou um container que só mexe em disco não aparecem nela. Por isso CPU e sessões do projeto também contam. O tempo com o Mac dormindo conta como parado.
+- A rede vem do contador exato da API do Docker, no socket local, só leitura, a cada 5 min e de novo no clique. O do `docker stats` é arredondado e esconderia um uso pequeno. Só é lido com prazo menor que 1 dia. Stack cujos containers conversam entre si o tempo todo nunca fica com a rede parada e continua no prazo de 1 dia.
+- Projeto poupado: sessões, stacks, worktrees e tarefas concluídas dele não são sugeridas nem contam em "para olhar". Os botões de cada linha continuam, e o aviso de quem está crescendo também, porque não é sobre limpeza.
+- O ícone da barra não acende por prazo menor que 1 dia, e a métrica diária usa sempre 1 dia.
+- Worktree não tem prazo: sai da frente assim que o trabalho chega à main.
 
 ### Fechar tarefa
 
@@ -222,7 +235,7 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 
 ### O que sai da máquina
 
-- Vai: nome de projeto, sessão, branch, stack e app, com peso, CPU, estado em texto, se está em uso, se sai sem perda e a ação que o app oferece. Também os mostradores, os MCPs repetidos e os órfãos, só com nome e peso, e as portas em uso, só com número e nome do programa.
+- Vai: nome de projeto, sessão, branch, stack e app, com peso, CPU, estado em texto, se está em uso, se sai sem perda e a ação que o app oferece. Também os mostradores, os MCPs repetidos e os órfãos, só com nome e peso, e as portas em uso, só com número e nome do programa. Das regras de limpeza vão os prazos e quais projetos são poupados.
 - Não vai: caminho de projeto, linha de comando, variável de ambiente, pid, conta, id de conversa e nome de arquivo. Dos arquivos fora do git vai só a contagem. Os itens levam ids opacos, que só valem naquela conversa.
 - Também não vai nada do que aparece ao abrir uma linha: processos de dentro, trechos da conversa, títulos e sites das abas. Trechos e abas existem só na tela, enquanto a linha está aberta: não entram no retrato, no JSON do `ronda-cli` nem no histórico.
 - O nome de uma sessão é o título da conversa, e pode dizer sobre o que ela é. A tela avisa, antes da primeira pergunta, o que vai e para onde.
@@ -232,7 +245,7 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 1. "Pergunte ou peça algo à Ronda" fica no pé da lista e abre a conversa (⌘K). Vazia, ela oferece três perguntas prontas.
 2. O usuário pode tirar dúvida ("perco a conversa se fechar?") ou pedir ("libera o que está parado"). Uma pergunta por vez, e dá para parar. Esc para a pergunta em curso e, sem ela, volta para a lista.
 3. Cada pergunta leva um retrato novo e as três últimas trocas, para a IA não responder sobre um estado que já mudou.
-4. A IA não escolhe a ação. Ela aponta até cinco itens do retrato e diz o motivo, e cada item tem uma ação só, a do botão dele na lista. Id que não foi enviado, repetido ou sem ação é descartado. Pode apontar também o lote "Liberar o que está parado" e uma tarefa concluída.
+4. A IA não escolhe a ação. Ela aponta até cinco itens do retrato e diz o motivo, e cada item tem uma ação só, a do botão dele na lista. Id que não foi enviado, repetido ou sem ação é descartado. Pode apontar também o lote "Liberar o que está parado" e uma tarefa concluída. Quando o usuário pede, propõe uma regra de limpeza, num cartão que só vale depois do clique.
 5. O cartão mostra estado, risco e botão lidos do app na hora, e o motivo da IA à parte. O clique passa pelo mesmo caminho da lista, com a mesma pergunta quando há risco. Nada roda sem clique, e só a última resposta tem botões.
 6. Item encerrado pelo cartão continua dizendo o que houve e como desfazer.
 7. `claude -p` com o Sonnet em esforço baixo, limite de 20 s. Se falhar, `codex exec`, limite de 40 s, com aviso na tela. Depois de uma falha, as perguntas dos 5 minutos seguintes vão direto ao Codex.
@@ -273,7 +286,7 @@ Não há opção de stash, que só esconderia o lixo.
 - Todo grupo abre e fecha pelo título, e a escolha fica guardada. Recolhido, mostra o peso, a presença das sessões e, por extenso, o que há nele: "3 para olhar" em âmbar, ou "2 podem sair" em menta.
 - Cada linha tem ícone do tipo, título, estado, uma ação e o valor da medida escolhida com barra proporcional. A que tem algo dentro mostra uma seta ao lado do título, e clicar em qualquer ponto dela abre, inclusive nos cartões da conversa com a IA. Clicar numa worktree abre a folha.
 - Aberta, a linha mostra primeiro o que dá para encerrar. As peças que só se explicam ficam juntas numa linha recolhida ("mais 14 que fazem parte dele"), para não virar uma parede de "Ver".
-- Bolinha é presença, para saber se dá para fechar: menta com halo, há algo rodando agora; âmbar, aberta e sem nada rodando; anel cinza, sem uso há mais de 24 h. Vale para sessões, stacks e worktrees em uso. Sem como saber, não há bolinha.
+- Bolinha é presença, para saber se dá para fechar: menta com halo, há algo rodando agora; âmbar, aberta e sem nada rodando; anel cinza, sem uso além do prazo das regras. Vale para sessões, stacks e worktrees em uso. Sem como saber, não há bolinha.
 - Símbolo é veredito: visto em menta, pode sair; exclamação em âmbar, pede uma olhada.
 - Cor quer dizer estado, e só isso. No que não é bolinha, menta pode sair, âmbar pede uma olhada, coral falhou. Ícones, barras e títulos são neutros. A menta aparece também na marca e no que é da IA (faísca e campo de pergunta).
 - Toda linha tem botão. Onde não há o que encerrar com segurança, ele explica ("Ver") ou mostra a pasta no Finder ("Abrir"). Esses dois nunca são sugeridos pela IA.

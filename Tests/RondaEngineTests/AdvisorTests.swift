@@ -198,6 +198,28 @@ private actor Heard {
         #expect(suggestions.allSatisfy { $0.reason == "linha quebrada" && $0.action == "fechar" })
     }
 
+    /// A regra proposta só passa com prazo oferecido na tela, projeto do retrato e mudança de verdade. Nada é aplicado aqui.
+    @Test func onlyARealRuleChangeIsProposed() async throws {
+        func proposed(_ rule: @escaping @Sendable (Brief) -> RawReply.Rule?) async throws -> RuleChange? {
+            let state = snapshot([session(1, "a")])
+            let conversation = Conversation(read: { state }) { inquiry, _ in (RawReply(text: "certo", actions: [], rule: rule(inquiry.brief)), .claude) }
+            conversation.ask("p")
+            try await settle(conversation)
+            return conversation.turns.last?.rule
+        }
+        @Sendable func rule(_ target: String, hours: Int = 24, project: String = "", suggest: Bool = false) -> RawReply.Rule { .init(target: target, hours: hours, project: project, suggest: suggest) }
+        #expect(try await proposed { _ in nil } == nil)
+        #expect(try await proposed { _ in rule("stacks", hours: 4) } == .stacks(hours: 4))
+        #expect(try await proposed { _ in rule("stacks", hours: 5) } == nil)
+        #expect(try await proposed { _ in rule("sessions", hours: 24) } == nil, "já é assim")
+        #expect(try await proposed { rule("project", project: $0.projects[0].id) } == .project(id: "/Users/k/Projetos/loja", name: "loja", isSpared: true))
+        #expect(try await proposed { rule("project", project: $0.projects[0].id, suggest: true) } == nil)
+        // Id de outro item, ou inventado, não vira projeto.
+        #expect(try await proposed { rule("project", project: $0.items[0].id) } == nil)
+        #expect(try await proposed { _ in rule("project", project: "/Users/k/Projetos/loja") } == nil)
+        #expect(try await proposed { _ in rule("apagar tudo") } == nil)
+    }
+
     @Test func eachQuestionTakesTheStateOfNowAndTheEndOfTheTalk() async throws {
         let asked = Asked()
         var state = snapshot([session(1, "a")])

@@ -7,7 +7,7 @@ public struct Board: Sendable, Equatable {
         /// `safe`: pode sair sem perda. `attention`: pede uma olhada. `live`: em uso agora. `quiet`: sem pendência.
         /// `unsure`: o app não conseguiu julgar.
         public enum Tone: Sendable { case safe, attention, live, quiet, unsure }
-        /// Se há algo rodando agora. `online`: trabalhando. `paused`: aberta, sem nada rodando. `offline`: sem uso há mais de um dia.
+        /// Se há algo rodando agora. `online`: trabalhando. `paused`: aberta, sem nada rodando. `offline`: sem uso além do prazo das regras.
         public enum Presence: Sendable { case online, paused, offline }
 
         public var id: String
@@ -320,7 +320,8 @@ public struct Board: Sendable, Equatable {
 
     private static func rows(_ project: Project, _ now: Date, named: Bool = false) -> [Row] {
         let cores = Double(max(ProcessInfo.processInfo.activeProcessorCount, 1))
-        let rows = project.stacks.map { row($0, now, cores, isStale: project.isStale($0, at: now)) } + project.sessions.map { grown(row($0, now), $0.growth, now) } + project.worktrees.map { row($0, now) }
+        var rows = project.stacks.map { row($0, now, cores, isStale: project.isStale($0, at: now)) } + project.sessions.map { grown(row($0, now, isStale: project.isStale($0, at: now)), $0.growth, now) } + project.worktrees.map { row($0, now) }
+        if project.isSpared { rows = rows.map(spared) }
         guard named, project.path != nil else { return rows }
         // Fora do agrupamento por projeto, a linha precisa dizer de quem é. Vem no fim, para um nome comprido não esconder o estado.
         return rows.map { row in
@@ -330,12 +331,20 @@ public struct Board: Sendable, Equatable {
         }
     }
 
+    /// O usuário pediu para não sugerir: o item continua com o botão, sem destaque nem conta no que pede uma olhada.
+    private static func spared(_ row: Row) -> Row {
+        var row = row
+        if row.tone == .safe || row.tone == .attention { row.tone = .quiet }
+        row.action?.isRecommended = false
+        return row
+    }
+
     private static func projectGroups(
         _ snapshot: Snapshot, _ order: Arrangement.Order, hidden: Set<String>, holding: Set<String>, batches: [String: Batch], previous: Board?
     ) -> [Group] {
         let now = snapshot.generatedAt, old = Dictionary((previous?.groups ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return snapshot.projects.map { project in
-            let id = project.path ?? ProjectGrouper.noProject, before = old[id]
+            let id = project.id, before = old[id]
             let closing = batches[Batch.projectId(id)] ?? project.closing(at: now)
             let running = batches.values.filter { $0.kind == .task && $0.group == id }.sorted { $0.id < $1.id }
             let closed = hidden.union(closing?.isActive == true ? closing?.covered ?? [] : [])
@@ -464,7 +473,7 @@ public struct Board: Sendable, Equatable {
     /// O Docker por dentro: o que os containers usam, o que a máquina virtual guarda e ele inteiro.
     private static func row(_ docker: Background, _ snapshot: Snapshot) -> Row {
         let now = snapshot.generatedAt, cores = Double(max(snapshot.load.cores, 1))
-        let stacks = snapshot.projects.flatMap { project in project.stacks.map { (stack: $0, isStale: project.isStale($0, at: now)) } }
+        let stacks = snapshot.projects.flatMap { project in project.stacks.map { (stack: $0, isStale: project.isStale($0, at: now), isSpared: project.isSpared) } }
         let used = stacks.reduce(0) { $0 + $1.stack.memoryBytes }, spent = stacks.reduce(0) { $0 + $1.stack.cpuPercent } / cores
         let left = docker.memoryBytes - min(used, docker.memoryBytes), cpu = docker.cpuPercent.map { max(0, $0 - spent) }
         // Sem o consumo de todos, o que os containers usam apareceria como memória guardada.
@@ -472,7 +481,7 @@ public struct Board: Sendable, Equatable {
         var parts = stacks.map { item in
             var row = row(item.stack, now, cores, isStale: item.isStale)
             if item.stack.hasUsage { row.detail = weights(of: item.stack) }
-            return row
+            return item.isSpared ? spared(row) : row
         }.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
         if let app = snapshot.dockerApp {
             parts.append(Row(
@@ -591,18 +600,19 @@ public struct Board: Sendable, Equatable {
         )
     }
 
-    private static func row(_ session: AgentSession, _ now: Date) -> Row {
+    private static func row(_ session: AgentSession, _ now: Date, isStale: Bool) -> Row {
         let agent = Provider(session.agent).title
         let idle = session.lastActivity.map { "parada há \(Format.elapsed(from: $0, to: now))" }
             ?? "aberta há \(Format.elapsed(from: session.startedAt, to: now))"
         let (state, tone, presence): (String, Row.Tone, Row.Presence?) = switch session.status {
-        case _ where session.isStale(at: now): (idle, .attention, .offline)
+        // Quem espera resposta não é sobra, mesmo há dias.
+        case "waiting": ("esperando você" + (isStale ? " há \(Format.elapsed(from: session.lastActivity ?? now, to: now))" : ""), isStale ? .attention : .live, .paused)
+        case _ where isStale: (idle, .attention, .offline)
         case _ where session.isRunning && Staleness.isStale(session.lastActivity, at: now):
             // Não conta como parada, mas um comando esquecido há dias merece aparecer.
             ("rodando um comando há \(Format.elapsed(from: session.lastActivity ?? now, to: now))", .attention, .online)
         case "busy": ("trabalhando agora", .live, .online)
         case "shell": ("rodando um comando", .live, .online)
-        case "waiting": ("esperando você", .live, .paused)
         // Sem estado nem atividade conhecida, não dá para dizer se está em pausa.
         default: (idle, .quiet, session.status == nil && session.lastActivity == nil ? nil : .paused)
         }
@@ -616,7 +626,7 @@ public struct Board: Sendable, Equatable {
             action: session.backgroundSession.map {
                 Action(title: "Ver", effect: .explain("Mantém aberta a sessão em segundo plano \($0). Feche aquela primeiro, e esta passa a poder ser fechada"), help: "Por que não dá para fechar agora")
             } ?? Action(
-                title: session.isResumable ? "Fechar" : "Encerrar", isRecommended: session.isStale(at: now) && session.closingWarning == nil,
+                title: session.isResumable ? "Fechar" : "Encerrar", isRecommended: isStale && session.closingWarning == nil,
                 confirmation: session.closingWarning,
                 help: session.isResumable ? "Fecha a sessão e o que ela abriu. A conversa fica salva para retomar pelo Histórico." : "Encerra a sessão e o que ela abriu. A Ronda não tem como retomar a conversa."
             )

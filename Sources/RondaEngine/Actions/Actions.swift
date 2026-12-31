@@ -25,7 +25,7 @@ enum ActionTarget: Sendable, Equatable {
 /// Conduz cada ação: confere o estado, grava no histórico com os dados para desfazer, executa e registra o fim.
 struct Actions: Sendable {
     let history: History
-    let stacks: StackActions
+    var stacks: StackActions
     var sessions: SessionActions
     let worktrees: WorktreeActions
     var apps: AppActions
@@ -46,12 +46,15 @@ struct Actions: Sendable {
     typealias Progress = @Sendable (String) async -> Void
 
     /// `accepted` é a pergunta que o usuário confirmou, ou `nil` se nada foi perguntado.
-    /// `onlyIfStale` recusa a sessão ou a stack que voltou a ser usada depois de listada como parada.
-    func perform(_ target: ActionTarget, accepted: String?, onlyIfStale: Bool = false, progress: @escaping Progress) async throws -> HistoryEntry {
+    /// `idleFor` recusa a sessão ou a stack que voltou a ser usada depois de listada como parada por esse prazo.
+    func perform(_ target: ActionTarget, accepted: String?, idleFor limit: TimeInterval? = nil, progress: @escaping Progress) async throws -> HistoryEntry {
         switch target {
         case .stack(let shown):
             let running = try await stacks.check(shown, accepted: accepted), containers = running.map(\.id)
-            guard !onlyIfStale || Staleness.isStale(running.compactMap(\.startedAt).min(), at: Date()) else { throw ActionError("subiu de novo agora há pouco") }
+            if let limit {
+                guard Staleness.isStale(running.compactMap(\.startedAt).min(), at: Date(), after: limit) else { throw ActionError("subiu de novo agora há pouco") }
+                if limit < Staleness.limit { try await stacks.confirmQuiet(shown) }
+            }
             let lasting = running.filter { !$0.isTemporary }.map(\.id)
             let detail = "Stack parada" + (shown.hasUsage ? " · liberou até \(Format.size(shown.memoryBytes))" : "")
             return try await record(HistoryEntry(title: shown.name, detail: detail, undo: lasting.isEmpty ? .none : .startStack(containers: lasting))) { _ in
@@ -59,7 +62,7 @@ struct Actions: Sendable {
             }
         case .session(let shown):
             let current = try sessions.check(shown, accepted: accepted)
-            guard !onlyIfStale || current.isStale(at: Date()) else { throw ActionError("foi usada agora há pouco") }
+            guard limit.map({ current.isStale(at: Date(), after: $0) }) ?? true else { throw ActionError("foi usada agora há pouco") }
             let ticket = current.isResumable ? current.sessionId.flatMap { id in
                 current.projectDirectory.flatMap { cwd in current.configDir.map { SessionTicket(sessionId: id, cwd: cwd, configDir: $0) } }
             } : nil
@@ -229,10 +232,13 @@ public struct ActionError: Error, Equatable {
     public var message: String
     /// A ação só segue se o usuário confirmar.
     public var needsConfirmation = false
+    /// Pergunta para quem clicou só neste item. O lote não pergunta: deixa o item de fora.
+    var question: String?
 
-    init(_ message: String, needsConfirmation: Bool = false) {
+    init(_ message: String, needsConfirmation: Bool = false, question: String? = nil) {
         self.message = message
         self.needsConfirmation = needsConfirmation
+        self.question = question
     }
 }
 

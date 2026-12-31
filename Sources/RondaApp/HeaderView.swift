@@ -6,6 +6,7 @@ struct HeaderView: View {
     let monitor: RondaMonitor
     let board: Board
     let openHistory: () -> Void
+    let openRules: () -> Void
     /// O clique prende a explicação; o mouse só a mostra enquanto está em cima.
     @State var isPinned = false
     @State private var isHovering = false
@@ -27,6 +28,8 @@ struct HeaderView: View {
                 .onHover { isHovering = $0 }
                 .accessibilityLabel("Avisos: " + board.warnings.joined(separator: " "))
             }
+            CircleButton(symbol: "slider.horizontal.3", label: "Regras de limpeza", hint: "Regras: quando algo parado entra na limpeza (⌘,)", action: openRules)
+                .keyboardShortcut(",")
             CircleButton(symbol: "clock.arrow.circlepath", label: "Histórico", hint: "O que a Ronda já fez, com como desfazer (⌘Y)", action: openHistory)
                 .keyboardShortcut("y")
             CircleButton(symbol: "arrow.clockwise", label: "Varrer de novo", hint: "Varrer de novo e pôr a lista em ordem (⌘R)") { monitor.refresh() }

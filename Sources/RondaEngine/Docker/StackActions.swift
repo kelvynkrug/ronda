@@ -2,6 +2,17 @@ import Foundation
 
 struct StackActions: Sendable {
     let shell: Shell
+    var curl = "/usr/bin/curl"
+
+    /// Num prazo curto, a stack só para se nada passou pela rede dela desde a leitura que a listou.
+    func confirmQuiet(_ stack: DockerStack) async throws {
+        guard let socket = await DockerTraffic.socket(shell: shell) else { throw ActionError("não deu para conferir se ela está em uso", question: "Não deu para conferir se ela está em uso. Parar mesmo assim?") }
+        let traffic = await DockerTraffic.collect(ids: stack.containers.map(\.id), socket: socket, curl: curl)
+        for container in stack.containers {
+            guard let bytes = traffic[container.id] else { throw ActionError("não deu para conferir se ela está em uso", question: "Não deu para conferir se ela está em uso. Parar mesmo assim?") }
+            guard bytes == container.traffic else { throw ActionError("foi usada agora há pouco", question: "Foi usada agora há pouco. Parar mesmo assim?") }
+        }
+    }
 
     /// Ids na ordem em que os containers subiram, que é a ordem para subir de novo. Recusa se a stack mudou desde a tela.
     func check(_ shown: DockerStack, accepted: String?) async throws -> [DockerContainer] {

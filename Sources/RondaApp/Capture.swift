@@ -25,6 +25,9 @@ import SwiftUI
             while !states, monitor.board == nil { try? await Task.sleep(for: .milliseconds(100)) }
             if !states { try? await Task.sleep(for: .seconds(option("--espera").flatMap(Double.init) ?? 4)) }
             if CommandLine.arguments.contains("--recolhido") { for group in monitor.board?.groups ?? [] { monitor.setExpanded(group.id, false) } }
+            // As preferências da captura são à parte, então isto não muda as regras do usuário.
+            if let hours = option("--stacks").flatMap(Int.init) { monitor.change(.stacks(hours: hours)) }
+            if let name = option("--poupar"), let project = monitor.ruleProjects.first(where: { $0.name == name }) { monitor.change(.project(id: project.id, name: name, isSpared: true)) }
             // Abre as linhas feitas de outras, como a do Docker.
             if CommandLine.arguments.contains("--partes") { for id in ["docker|aberto", "segundo-plano"] { monitor.setExpanded(id, true) } }
             // Abre uma linha como o clique faz. As abas são de mentira.
@@ -56,7 +59,7 @@ import SwiftUI
                 if CommandLine.arguments.contains("--descartar") { monitor.discardReviewed() }
                 if CommandLine.arguments.contains("--apagar-pasta") { monitor.trashReviewedFolder() }
             }
-            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init)))
+            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init)))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host

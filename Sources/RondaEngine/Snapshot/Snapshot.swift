@@ -18,6 +18,7 @@ public struct Snapshot: Codable, Sendable, Equatable {
     /// O que há dentro de cada linha, processo por processo. Fica fora do JSON.
     var inside: [String: [ProcessItem]] = [:]
     var ports: [PortUse] = []
+    var rules = CleaningRules()
 
     private enum CodingKeys: String, CodingKey {
         case generatedAt, memory, projects, repeatedCommands, orphans, warnings, load, apps, docker, dockerApp, background
@@ -58,6 +59,13 @@ public struct Project: Codable, Sendable, Equatable {
     public var sessions: [AgentSession]
     public var stacks: [DockerStack]
     public var worktrees: [Worktree]
+    var rules = CleaningRules()
+
+    private enum CodingKeys: String, CodingKey { case name, path, sessions, stacks, worktrees }
+
+    public var id: String { path ?? ProjectGrouper.noProject }
+    /// O usuário pediu para nunca sugerir a limpeza dele.
+    var isSpared: Bool { rules.spared[id] != nil }
 
     public var memoryBytes: UInt64 {
         sessions.reduce(0) { $0 + $1.memoryBytes } + stacks.reduce(0) { $0 + $1.memoryBytes }
@@ -114,6 +122,8 @@ public struct DockerContainer: Codable, Sendable, Equatable {
     public var isTemporary = false
     /// Portas publicadas no Mac.
     var ports: [UInt16] = []
+    /// Bytes que já passaram pela rede dele, na última leitura.
+    var traffic: UInt64?
 
     private enum CodingKeys: String, CodingKey { case id, name, startedAt, memoryBytes, cpuPercent, isTemporary }
 }
@@ -122,6 +132,12 @@ public struct DockerStack: Codable, Sendable, Equatable {
     public var name: String
     public var path: String?
     public var containers: [DockerContainer]
+    /// Desde quando a Ronda vê a rede dela parada. `nil` sem leitura de todos os containers.
+    var quietSince: Date?
+    /// Última vez que a rede dela andou depois de ter ficado parada.
+    var lastUse: Date?
+
+    private enum CodingKeys: String, CodingKey { case name, path, containers }
 
     public var memoryBytes: UInt64 { containers.reduce(0) { $0 + ($1.memoryBytes ?? 0) } }
     /// Como o Docker informa: 100 é um núcleo inteiro.

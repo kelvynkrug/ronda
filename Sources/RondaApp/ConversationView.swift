@@ -130,6 +130,9 @@ private struct TurnView: View {
     @ViewBuilder private func answer(_ text: String, _ suggestions: [Conversation.Suggestion], _ provider: Provider, isOld: Bool) -> some View {
         // Texto puro: nada do que a IA escreve vira link.
         Text(verbatim: text).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        if let rule = turn.rule {
+            if isLast { RuleCard(monitor: monitor, change: rule) } else { Text(verbatim: "Propôs: " + rule.title).font(.system(size: 11.5)).foregroundStyle(Theme.mudo) }
+        }
         if !suggestions.isEmpty {
             // Só a última resposta age. O motivo das outras pode ter envelhecido.
             if isLast {

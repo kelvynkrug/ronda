@@ -1,10 +1,10 @@
 import Foundation
 
-/// Regra única de "sem uso": vale para a métrica, para o selo do cabeçalho e para o ícone.
+/// Prazo de sempre, de um dia. As regras do usuário mudam o que é sugerido; a métrica diária fica neste.
 enum Staleness {
     static let limit: TimeInterval = 24 * 3600
 
-    static func isStale(_ date: Date?, at now: Date) -> Bool { date.map { now.timeIntervalSince($0) > limit } ?? false }
+    static func isStale(_ date: Date?, at now: Date, after limit: TimeInterval = limit) -> Bool { date.map { now.timeIntervalSince($0) > limit } ?? false }
 }
 
 extension AgentSession {
@@ -12,16 +12,26 @@ extension AgentSession {
     var isRunning: Bool { status == "busy" || status == "shell" }
 
     /// Conta pela última atividade. Sem esse dado não há como saber, então não é dada como parada.
-    public func isStale(at now: Date) -> Bool { !isRunning && Staleness.isStale(lastActivity, at: now) }
+    func isStale(at now: Date, after limit: TimeInterval = Staleness.limit) -> Bool { !isRunning && Staleness.isStale(lastActivity, at: now, after: limit) }
 }
 
 extension Project {
     /// CPU, somada por núcleo, a partir da qual a stack está trabalhando para alguém.
     private static let busyStack = 50.0
 
+    func isStale(_ session: AgentSession, at now: Date) -> Bool { session.isStale(at: now, after: rules.sessionLimit) }
+    func isStale(_ stack: DockerStack, at now: Date) -> Bool { idleLimit(of: stack, at: now) != nil }
+
+    /// O prazo pelo qual a stack está parada. `nil` se ela não está.
     /// O Docker não informa o último uso. Vale o tempo no ar, desde que ninguém tenha trabalhado no projeto nesse meio tempo.
-    public func isStale(_ stack: DockerStack, at now: Date) -> Bool {
-        Staleness.isStale(stack.startedAt, at: now) && stack.cpuPercent < Self.busyStack && sessions.allSatisfy { $0.isStale(at: now) }
+    /// Antes de um dia isso não basta, porque ela pode estar servindo só ao navegador: a rede dela precisa ter ficado parada o prazo inteiro.
+    func idleLimit(of stack: DockerStack, at now: Date) -> TimeInterval? {
+        let limit = rules.stackLimit
+        // No ar há dias, mas usada há pouco.
+        if limit < Staleness.limit, let used = stack.lastUse, !Staleness.isStale(used, at: now, after: limit) { return nil }
+        let needed = limit >= Staleness.limit || Staleness.isStale(stack.quietSince, at: now, after: limit) ? limit : Staleness.limit
+        let isIdle = Staleness.isStale(stack.startedAt, at: now, after: needed) && stack.cpuPercent < Self.busyStack && sessions.allSatisfy { $0.isStale(at: now, after: needed) }
+        return isIdle ? needed : nil
     }
 }
 
@@ -39,8 +49,12 @@ extension Worktree {
 }
 
 extension Snapshot {
-    /// Memória que o cartão "Dá para liberar" oferece. Disco de worktree não entra.
-    public var reclaimableBytes: UInt64 { sweep?.freed.memory ?? 0 }
+    /// Memória parada que acende o ícone. Disco de worktree não entra.
+    var reclaimableBytes: UInt64 {
+        var patient = self
+        patient.apply(rules.forTheIcon)
+        return patient.sweep?.freed.memory ?? 0
+    }
 
     public var needsAttention: Bool {
         reclaimableBytes > 1_073_741_824 || memory.pressure == .warning || memory.pressure == .critical

@@ -13,7 +13,7 @@ struct Brief: Encodable, Sendable, Equatable {
         var disk: String?
         var cpu: String?
         var state: String
-        /// Alguém está usando agora. Na stack, é uma sessão ativa no projeto, CPU alta ou menos de um dia no ar.
+        /// Alguém está usando agora. Na stack, é uma sessão ativa no projeto, CPU alta ou falta de prova de que parou.
         var inUse = false
         /// Sai sem perda, pela regra do app.
         var canGoSafely: Bool
@@ -22,12 +22,19 @@ struct Brief: Encodable, Sendable, Equatable {
         var warning: String?
     }
 
+    struct Project: Encodable, Sendable, Equatable { var id: String; var name: String; var neverSuggested: Bool }
+
     var usage: [String: String]
+    /// Prazos de limpeza, em horas.
+    var rules: [String: Int]
+    var projects: [Project]
     var items: [Item]
     /// Sem ação no app.
     var repeatedServers: [String]
     var orphans: [String]
     var ports: [String]
+
+    static let projectPrefix = "regra|"
 
     /// Os maiores apps bastam para explicar o peso da máquina.
     private static let apps = 8
@@ -35,6 +42,8 @@ struct Brief: Encodable, Sendable, Equatable {
     init(_ snapshot: Snapshot, names: inout OpaqueNames) {
         usage = Dictionary(uniqueKeysWithValues: snapshot.gauges.compactMap { gauge in gauge.percent.map { (gauge.kind.rawValue, Format.percent($0)) } })
         usage["memoryPressure"] = snapshot.memory.pressure.rawValue
+        rules = ["sessions": snapshot.rules.sessionHours, "stacks": snapshot.rules.stackHours]
+        projects = snapshot.projects.map { Project(id: names.name(for: Self.projectPrefix + $0.id), name: Self.clean($0.name), neverSuggested: $0.isSpared) }
         let batches = [snapshot.sweep].compactMap(\.self) + snapshot.projects.flatMap { project in project.worktrees.compactMap { project.task($0, now: snapshot.generatedAt) } }
         items = batches.map { batch in
             let freed = batch.freed

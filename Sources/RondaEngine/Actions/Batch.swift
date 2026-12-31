@@ -28,6 +28,8 @@ public struct Batch: Sendable, Equatable, Identifiable {
         var needs: Set<String> = []
         /// Projeto do item, no lote que passa por vários.
         var project: String?
+        /// Prazo pelo qual entrou no lote do que está parado. É conferido de novo na hora de sair.
+        var idleLimit: TimeInterval?
         var target: ActionTarget
     }
 
@@ -92,7 +94,7 @@ extension Project {
 
     /// Worktree concluída com o que ainda está pendurado nela. `nil` quando sobra só a pasta, que já tem o próprio botão.
     func task(_ worktree: Worktree, now: Date) -> Batch? {
-        guard let path, worktree.state == .dead || worktree.state == .doneInUse else { return nil }
+        guard let path, !isSpared, worktree.state == .dead || worktree.state == .doneInUse else { return nil }
         let sessions = sessions(in: worktree), stacks = stacks(in: worktree)
         guard !(sessions.isEmpty && stacks.isEmpty), sessions.allSatisfy({ $0.backgroundSession == nil }) else { return nil }
         let merged = worktree.pullRequest.map { pull in
@@ -149,17 +151,22 @@ extension Project {
 }
 
 extension Snapshot {
-    /// Tudo o que está parado há mais de um dia ou já entrou na main, em todos os projetos.
+    /// Tudo o que passou do prazo das regras ou já entrou na main, em todos os projetos.
     var sweep: Batch? {
         var steps: [Batch.Step] = [], left: [Batch.Left] = []
-        for project in projects {
+        for project in projects where !project.isSpared {
             let found = project.closable(
-                project.sessions.filter { $0.isStale(at: generatedAt) }, project.stacks.filter { project.isStale($0, at: generatedAt) },
+                project.sessions.filter { project.isStale($0, at: generatedAt) }, project.stacks.filter { project.isStale($0, at: generatedAt) },
                 project.worktrees.filter { $0.isLeftover(at: generatedAt) }, at: generatedAt
             )
             steps += found.steps.map { step in
                 var step = step
                 step.project = project.path ?? project.name
+                switch step.target {
+                case .session: step.idleLimit = rules.sessionLimit
+                case .stack(let stack): step.idleLimit = project.idleLimit(of: stack, at: generatedAt)
+                default: break
+                }
                 return step
             }
             left += found.left
@@ -216,7 +223,7 @@ extension Actions {
             await update(batch)
             let current = batch
             do {
-                let entry = try await perform(batch.steps[index].target, accepted: batch.steps[index].target.warning, onlyIfStale: batch.kind == .sweep) { text in
+                let entry = try await perform(batch.steps[index].target, accepted: batch.steps[index].target.warning, idleFor: batch.steps[index].idleLimit) { text in
                     var shown = current
                     shown.steps[index].state = .running(text)
                     await update(shown)

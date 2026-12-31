@@ -183,6 +183,7 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 | Clicar numa linha abre o que há dentro: do que se tratava a sessão, processos, containers, cópias de MCP, órfãos e abas do navegador | `Interior.swift`, `InteriorSimulator.swift`, `ProcessActions.swift`, `SessionStory.swift`, `BrowserTabs.swift`, `InsideViews.swift`, `Board.swift`, `RondaMonitor.swift` | Encerrar um filho não derruba o irmão nem o pai; o que sustenta sessão, terminal ou agente não ganha botão; nada de dentro chega à IA nem ao JSON; ações testadas só com processos do próprio teste, Docker e navegador de mentira |
 | Aviso de quem está crescendo | `Growth.swift`, `Board.swift` | Vazamento lento aparece; pico, abertura e crescimento pequeno não |
 | Portas em uso, com o botão de quem ocupa cada uma | `ListeningPorts.swift`, `PortUse.swift`, `Board.swift`, `RondaMonitor.swift` | A porta de um container para o container, a de um comando encerra o comando, e a sessão continua aberta |
+| Regras de limpeza, na tela e pela conversa | `CleaningRules.swift`, `DockerTraffic.swift`, `RulesView.swift`, `Conversation.swift` | Stack usada só pelo navegador não entra num prazo curto; projeto poupado não é sugerido; a IA propõe e só o clique grava |
 
 ## Revisão
 

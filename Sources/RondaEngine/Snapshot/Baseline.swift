@@ -14,7 +14,10 @@ public enum Baseline {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Ronda/baseline.json")
     }
 
+    /// Sempre pelo prazo de um dia, para os dias poderem ser comparados.
     public static func record(for snapshot: Snapshot, calendar: Calendar = .current) -> BaselineRecord {
+        var snapshot = snapshot
+        snapshot.apply(CleaningRules())
         let parts = calendar.dateComponents([.year, .month, .day], from: snapshot.generatedAt)
         return BaselineRecord(
             day: String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0),

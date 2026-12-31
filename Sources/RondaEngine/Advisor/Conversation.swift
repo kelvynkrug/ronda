@@ -28,6 +28,8 @@ public final class Conversation {
         public var state: State
         /// Quando a resposta chegou. O motivo de cada sugestão envelhece com ela.
         public var answeredAt: Date?
+        /// Regra proposta. Só vale depois do clique.
+        public var rule: RuleChange?
     }
 
     typealias Answer = @Sendable (Inquiry, @escaping Advisor.Progress) async throws -> (reply: RawReply, by: Provider)
@@ -81,7 +83,7 @@ public final class Conversation {
                 let (reply, provider) = try await answer(inquiry) { provider in await self.settle(id, .thinking(provider)) }
                 let text = PlainText.paragraphs(reply.text, limit: 1500)
                 guard !text.isEmpty else { return settle(id, .failed("A resposta veio vazia")) }
-                settle(id, .answered(text, suggestions(reply, inquiry.brief), by: provider))
+                settle(id, .answered(text, suggestions(reply, inquiry.brief), by: provider), rule: rule(reply, snapshot))
             } catch {
                 settle(id, .failed((error as? AdvisorError)?.message ?? "Não deu certo"))
             }
@@ -115,11 +117,26 @@ public final class Conversation {
     }
 
     /// Resposta que chega depois de "Parar" ou de "Nova conversa" não tem mais onde entrar.
-    private func settle(_ id: Int, _ state: Turn.State) {
+    private func settle(_ id: Int, _ state: Turn.State, rule: RuleChange? = nil) {
         guard let index = turns.firstIndex(where: { $0.id == id }), case .thinking = turns[index].state else { return }
-        turns[index].state = state
+        (turns[index].state, turns[index].rule) = (state, rule)
         if case .answered = state { turns[index].answeredAt = Date() }
         if !isThinking { hasNews = !isShown }
+    }
+
+    /// Só passa prazo que a tela também oferece, projeto do retrato enviado e regra que muda alguma coisa.
+    private func rule(_ reply: RawReply, _ snapshot: Snapshot) -> RuleChange? {
+        guard let raw = reply.rule else { return nil }
+        let change: RuleChange
+        switch raw.target {
+        case "sessions" where CleaningRules.choices.contains(raw.hours): change = .sessions(hours: raw.hours)
+        case "stacks" where CleaningRules.choices.contains(raw.hours): change = .stacks(hours: raw.hours)
+        case "project":
+            guard let id = names.id(of: raw.project), let project = snapshot.projects.first(where: { Brief.projectPrefix + $0.id == id }) else { return nil }
+            change = .project(id: project.id, name: project.name, isSpared: !raw.suggest)
+        default: return nil
+        }
+        return change.applied(to: snapshot.rules) == snapshot.rules ? nil : change
     }
 
     /// Só passa o que estava no retrato enviado e tem botão no app.

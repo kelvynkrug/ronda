@@ -93,6 +93,7 @@ public final class RondaMonitor {
     @ObservationIgnored private var usage: [String: DockerCollector.Usage] = [:]
     @ObservationIgnored private var idle = IdleTracker()
     @ObservationIgnored private var growth = GrowthTracker()
+    @ObservationIgnored private var stacks = StackTracker()
     @ObservationIgnored private var snapshot: Snapshot?
     @ObservationIgnored private var loops: [Task<Void, Never>] = []
     @ObservationIgnored private var isOpen = false
@@ -100,6 +101,37 @@ public final class RondaMonitor {
 
     private static let keptKey = "orfaosMantidos"
     private var kept: Set<String> { Set(defaults.stringArray(forKey: Self.keptKey) ?? []) }
+
+    // MARK: regras de limpeza
+
+    private static let rulesKey = "regras"
+    public private(set) var rules: CleaningRules
+
+    public func change(_ change: RuleChange) { use(change.applied(to: rules)) }
+
+    /// Também desfaz uma mudança, devolvendo as regras de antes.
+    public func use(_ rules: CleaningRules) {
+        let hadShortLimit = self.rules.stackHours < CleaningRules.usual
+        self.rules = rules
+        if let data = try? JSONEncoder().encode(rules) { defaults.set(data, forKey: Self.rulesKey) }
+        snapshot?.apply(rules)
+        redraw()
+        if !hadShortLimit { Task { await readTraffic() } }
+    }
+
+    /// Os projetos de agora e os que já têm regra.
+    public var ruleProjects: [(id: String, name: String)] {
+        guard board != nil, let snapshot else { return [] }
+        let present = snapshot.projects.map { (id: $0.id, name: $0.name) }, ids = Set(present.map(\.id))
+        return (present + rules.spared.filter { !ids.contains($0.key) }.map { (id: $0.key, name: $0.value) })
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Só um prazo curto depende da rede dos containers.
+    private func readTraffic() async {
+        guard rules.stackHours < CleaningRules.usual, let list = inventory?.stacks(usage: [:]), !list.isEmpty, let socket = await DockerTraffic.socket(shell: builder.shell) else { return }
+        stacks.read(await DockerTraffic.collect(ids: list.flatMap(\.containers).map(\.id), socket: socket), of: list, at: Date())
+    }
 
     private static let sectionsKey = "secoesAbertas"
     /// Escolha do usuário por seção. Sem escolha, abre a que tem algo pendente.
@@ -131,6 +163,7 @@ public final class RondaMonitor {
             grouping: defaults.string(forKey: Self.groupingKey).flatMap(Arrangement.Grouping.init) ?? .project,
             order: defaults.string(forKey: Self.orderKey).flatMap(Arrangement.Order.init) ?? .memory
         )
+        rules = CleaningRules.load(defaults, Self.rulesKey)
         sections = defaults.dictionary(forKey: Self.sectionsKey) as? [String: Bool] ?? [:]
     }
 
@@ -174,7 +207,7 @@ public final class RondaMonitor {
     private func run(open: Bool) {
         loops.forEach { $0.cancel() }
         loops = open
-            ? [every(2) { await $0.sample() }, every(10) { await $0.readContainers() }, every(60) { await $0.scanAndFetch() }, followDocker()]
+            ? [every(2) { await $0.sample() }, every(10) { await $0.readContainers() }, every(60) { await $0.scanAndFetch() }, every(300) { await $0.readTraffic() }, followDocker()]
             : [every(60) { await $0.sample() }, every(300) { await $0.readDocker() }]
     }
 
@@ -192,6 +225,8 @@ public final class RondaMonitor {
     func present(_ fresh: Snapshot) {
         // Sem CPU medida a primeira ordem não vale nada, então a lista pode se arrumar uma vez.
         let wasBlind = arrangement.order == .cpu && snapshot?.load.cpuPercent == nil
+        var fresh = fresh
+        fresh.apply(rules)
         snapshot = fresh
         redraw(keepingOrder: !wasBlind)
         followReview()
@@ -210,6 +245,7 @@ public final class RondaMonitor {
         if let snapshot, snapshot.generatedAt > fresh.generatedAt { return }
         idle.update(&fresh)
         growth.update(&fresh)
+        stacks.mark(&fresh)
         #if DEBUG
         if showsSampleGrowth, !fresh.apps.isEmpty { fresh.apps[0].growth = Growth(bytes: 1_200 << 20, since: fresh.generatedAt - 2 * 3600) }
         #endif
@@ -237,7 +273,7 @@ public final class RondaMonitor {
         }
         guard let target = snapshot.target(of: row) else { return finish(.failed("o item não existe mais"), on: id) }
         if let question = action.confirmation { return ask(question, target, on: id) }
-        perform(target, accepted: nil, on: id)
+        perform(target, accepted: nil, idleFor: snapshot.shortLimit(of: target), on: id)
     }
 
     /// A lixeira ao lado do botão da worktree. Sempre pergunta, ou diz por que não dá.
@@ -613,7 +649,8 @@ public final class RondaMonitor {
         }
     }
 
-    private func perform(_ target: ActionTarget, accepted: String?, on id: String) {
+    /// `idleFor` é o prazo curto pelo qual a stack aparece como parada, conferido de novo antes de parar.
+    private func perform(_ target: ActionTarget, accepted: String?, idleFor limit: TimeInterval? = nil, on id: String) {
         guard activities[id]?.isBusy != true else { return }
         guard !isInRunningBatch(id) else { return finish(.failed("já está em andamento"), on: id) }
         var isTrashingFolder: Bool { if case .folder = target { true } else { false } }
@@ -624,7 +661,7 @@ public final class RondaMonitor {
         if let owner = snapshot?.portOwner(id) { reached[id] = [owner] }
         Task {
             do {
-                let entry = try await actions.perform(target, accepted: accepted) { await self.show(.running($0), on: id) }
+                let entry = try await actions.perform(target, accepted: accepted, idleFor: limit) { await self.show(.running($0), on: id) }
                 reached[id] = nil
                 settled[id] = entry.id
                 finish(.done(entry.detail, undo: entry.undo == .none ? nil : entry), on: id)
@@ -634,9 +671,9 @@ public final class RondaMonitor {
                 if case .container = target, entry.undo == .none { await readDocker() }
                 if case .tab = target { return await readHistory() }
                 await reload(entry.undo)
-            } catch let error as ActionError where error.needsConfirmation {
+            } catch let error as ActionError where error.needsConfirmation || error.question != nil {
                 reached[id] = nil
-                ask(error.message, target, on: id)
+                ask(error.question ?? error.message, target, on: id)
             } catch {
                 reached[id] = nil
                 finish(Self.failure(error), on: id)
@@ -712,6 +749,7 @@ public final class RondaMonitor {
         // Leitura que falhou vem vazia: a anterior continua valendo.
         let fresh = await DockerCollector.usage(of: inventory, shell: builder.shell)
         if !fresh.isEmpty { usage = fresh }
+        await readTraffic()
     }
 
     private func followDocker() -> Task<Void, Never> {

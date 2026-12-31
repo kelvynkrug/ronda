@@ -111,7 +111,7 @@ extension Board.Row.Presence {
         switch self {
         case .online: "Ativa: há algo rodando agora."
         case .paused: "Em pausa: aberta, sem nada rodando."
-        case .offline: "Fora de uso há mais de um dia."
+        case .offline: "Parada há mais tempo que o prazo das regras."
         }
     }
 }

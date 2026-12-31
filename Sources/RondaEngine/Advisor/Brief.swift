@@ -79,7 +79,7 @@ struct Brief: Encodable, Sendable, Equatable {
         case .app: "app do Mac"
         case .program: "programa em segundo plano"
         case .simulator: "simulador ligado"
-        case .background, .orphan, .repeated, .process, .container, .port: "sistema"
+        case .background, .orphan, .repeated, .process, .container, .port, .image, .cache, .runtime, .trash: "sistema"
         }
     }
 

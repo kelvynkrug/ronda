@@ -20,8 +20,8 @@ public actor DiskUsage {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Ronda/disk.json")
     }
 
-    public func size(of path: String, now: Date = Date()) async -> UInt64? {
-        if let entry = entries[path], now.timeIntervalSince(entry.measuredAt) < maxAge { return entry.bytes }
+    public func size(of path: String, now: Date = Date(), fresh: Bool = false) async -> UInt64? {
+        if !fresh, let entry = entries[path], now.timeIntervalSince(entry.measuredAt) < maxAge { return entry.bytes }
         // O `du` sai com erro se uma subpasta negar leitura, mas ainda imprime o total do que leu.
         guard let result = try? await shell.run(path: "/usr/bin/du", ["-sk", path], timeout: 60), !result.timedOut,
               let kilobytes = result.text.split(separator: "\t").first.flatMap({ UInt64($0) }) else { return entries[path]?.bytes }

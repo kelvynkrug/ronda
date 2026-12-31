@@ -186,6 +186,8 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 | Regras de limpeza, na tela e pela conversa | `CleaningRules.swift`, `DockerTraffic.swift`, `RulesView.swift`, `Conversation.swift` | Stack usada só pelo navegador não entra num prazo curto; projeto poupado não é sugerido; a IA propõe e só o clique grava |
 | Fila de trabalho esquecido | `WorktreeFacts.swift`, `Board.swift` | A data vem do git e dos arquivos, em repositório temporário |
 | Métrica diária gravada pelo app | `Baseline.swift`, `RondaMonitor.swift`, `MetricCard.swift` | Leitura incompleta não grava, e arquivo ilegível é preservado |
+| Tela Disco | `Disk/`, `DiskRows.swift`, `DiskView.swift` | Ferramentas de mentira nos testes: nada chega ao Docker, ao Xcode ou ao npm de verdade |
+| Última conversa da worktree | `PastConversation.swift`, `WorktreeSheet.swift` | Substitui o registro por hooks: o Claude Code já grava pasta, nome e estado das sessões |
 
 ## Revisão
 

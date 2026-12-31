@@ -5,6 +5,7 @@ import SwiftUI
 struct GaugesView: View {
     let gauges: [Meter]
     let trends: [Meter.Kind: [RondaMonitor.Reading]]
+    let openDisk: () -> Void
     @State var shown: Meter.Kind?
     @State private var opening: Task<Void, Never>?
 
@@ -13,7 +14,7 @@ struct GaugesView: View {
     var body: some View {
         HStack(spacing: 2) {
             ForEach(gauges) { gauge in
-                Button { shown = shown == gauge.kind ? nil : gauge.kind } label: { GaugeDial(gauge: gauge, isActive: shown == gauge.kind) }
+                Button { if gauge.kind == .disk { openDisk() } else { shown = shown == gauge.kind ? nil : gauge.kind } } label: { GaugeDial(gauge: gauge, isActive: shown == gauge.kind) }
                     .buttonStyle(.plain)
                     .onHover { hover(gauge.kind, $0) }
                     .accessibilityLabel("\(gauge.title), \(gauge.percent.map(Format.percent) ?? "sem leitura"), \(gauge.status)")
@@ -76,7 +77,7 @@ private struct GaugeDial: View {
             .padding(.top, 8)
             HStack(spacing: 3) {
                 Text(gauge.title).font(Theme.rounded(12.5))
-                Image(systemName: "info.circle").font(.system(size: 9.5, weight: .medium)).foregroundStyle(isActive ? Theme.texto : Theme.mudo)
+                Image(systemName: gauge.kind == .disk ? "chevron.right" : "info.circle").font(.system(size: 9.5, weight: .medium)).foregroundStyle(isActive ? Theme.texto : Theme.mudo)
             }
             .padding(.top, -7)
             Text(gauge.caption).font(.system(size: 11)).foregroundStyle(Theme.mudo).lineLimit(1).minimumScaleFactor(0.85).padding(.top, 1)

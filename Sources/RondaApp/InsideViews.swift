@@ -19,9 +19,7 @@ struct StoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let text = story.story {
-                if let subject = text.subject { line("Assunto", subject) }
-                if let request = text.request { line("Seu último pedido", request) }
-                if let reply = text.reply { line("Onde parou", reply) }
+                StoryLines(story: text)
             } else {
                 Text(story.isReading ? "Lendo a conversa…" : "Não há conversa gravada que a Ronda saiba ler.").font(.system(size: 12)).foregroundStyle(Theme.mudo)
             }
@@ -39,6 +37,16 @@ struct StoryView: View {
         }
         .padding(EdgeInsets(top: 10, leading: 12, bottom: 6, trailing: 8))
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct StoryLines: View {
+    let story: SessionStory
+
+    var body: some View {
+        if let subject = story.subject { line("Assunto", subject) }
+        if let request = story.request { line("Seu último pedido", request) }
+        if let reply = story.reply { line("Onde parou", reply) }
     }
 
     private func line(_ title: String, _ text: String) -> some View {

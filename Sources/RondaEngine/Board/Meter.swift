@@ -86,7 +86,7 @@ extension Snapshot {
         return Meter(
             kind: .disk, percent: percent, title: "Disco", caption: load.diskFreeBytes.map { Format.diskSize($0) + " livres" } ?? "sem leitura", status: status,
             info: "Espaço ocupado" + (load.diskTotalBytes.map { ", de " + Format.diskSize($0) } ?? "") + ". Com menos de 10% livre o Mac perde desempenho e as atualizações falham.",
-            detail: trees > 0 ? "Worktrees ocupam \(Format.size(trees))." : nil, severity: percent ?? 0
+            detail: (trees > 0 ? "Worktrees ocupam \(Format.size(trees)). " : "") + "Clique para ver o que mais ocupa e apagar.", severity: percent ?? 0
         )
     }
 

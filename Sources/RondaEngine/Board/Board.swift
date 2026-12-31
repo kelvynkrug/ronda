@@ -3,7 +3,7 @@ import Foundation
 /// O que o popover mostra, já decidido e em texto. A interface só desenha.
 public struct Board: Sendable, Equatable {
     public struct Row: Identifiable, Sendable, Equatable {
-        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background, program, simulator, process, container, port }
+        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background, program, simulator, process, container, port, image, cache, runtime, trash }
         /// `safe`: pode sair sem perda. `attention`: pede uma olhada. `live`: em uso agora. `quiet`: sem pendência.
         /// `unsure`: o app não conseguiu julgar.
         public enum Tone: Sendable { case safe, attention, live, quiet, unsure }
@@ -39,7 +39,7 @@ public struct Board: Sendable, Equatable {
         /// A memória subiu e não voltou. O texto já vem no começo de `detail`.
         public var isGrowing = false
 
-        public var isDisk: Bool { kind == .worktree }
+        public var isDisk: Bool { id.hasPrefix("disk|") || kind == .worktree }
 
         /// Valor da coluna conforme a ordem escolhida. `nil` quando a medida não se aplica ao item.
         public func value(_ order: Arrangement.Order) -> String? {
@@ -71,6 +71,8 @@ public struct Board: Sendable, Equatable {
             case explain(String)
             /// Mostra a pasta no Finder.
             case reveal(String)
+            /// Abre a pasta ou o app em que o item é cuidado.
+            case launch(String)
             /// Abre a folha da worktree.
             case review
             /// Mostra os itens de que a linha é feita.
@@ -354,7 +356,7 @@ public struct Board: Sendable, Equatable {
         return row
     }
 
-    private static func days(since date: Date, _ now: Date) -> String { "\(Int(now.timeIntervalSince(date) / 86_400)) d" }
+    static func days(since date: Date, _ now: Date) -> String { "\(Int(now.timeIntervalSince(date) / 86_400)) d" }
 
     private static func projectGroups(
         _ snapshot: Snapshot, _ order: Arrangement.Order, hidden: Set<String>, holding: Set<String>, batches: [String: Batch], previous: Board?

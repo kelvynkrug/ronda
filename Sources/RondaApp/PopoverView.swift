@@ -2,7 +2,7 @@ import RondaEngine
 import SwiftUI
 
 struct PopoverView: View {
-    enum Screen { case list, history, rules, conversation, worktree }
+    enum Screen { case list, history, rules, disk, conversation, worktree }
 
     let monitor: RondaMonitor
     let conversation: Conversation
@@ -29,10 +29,11 @@ struct PopoverView: View {
                 case .worktree: if let review = monitor.review { WorktreeHeader(monitor: monitor, review: review) }
                 case .history: HistoryHeader { screen = .list }
                 case .rules: RulesHeader { screen = .list }
+                case .disk: DiskHeader(monitor: monitor) { screen = .list }
                 case .conversation: ConversationHeader(conversation: conversation) { screen = .list }
                 case .list:
                     HeaderView(monitor: monitor, board: board, openHistory: { screen = .history }, openRules: { screen = .rules }, isPinned: showsWarnings).zIndex(2)
-                    GaugesView(gauges: board.gauges, trends: monitor.trends, shown: shownGauge).padding(.bottom, 6).zIndex(1)
+                    GaugesView(gauges: board.gauges, trends: monitor.trends, openDisk: { screen = .disk }, shown: shownGauge).padding(.bottom, 6).zIndex(1)
                 }
                 ScrollViewReader { scroll in
                     ScrollView {
@@ -41,6 +42,7 @@ struct PopoverView: View {
                         case .list: content(board)
                         case .history: HistoryView(monitor: monitor, sampleMetric: sampleMetric)
                         case .rules: RulesView(monitor: monitor)
+                        case .disk: DiskView(monitor: monitor)
                         case .conversation: ConversationView(monitor: monitor, conversation: conversation)
                         }
                     }
@@ -63,7 +65,7 @@ struct PopoverView: View {
                 case .worktree: if let review = monitor.review { WorktreeActionBar(monitor: monitor, review: review) }
                 case .list: AskBar(conversation: conversation) { screen = .conversation }
                 case .conversation: AskField(conversation: conversation)
-                case .history, .rules: EmptyView()
+                case .history, .rules, .disk: EmptyView()
                 }
             } else {
                 loading.frame(maxHeight: .infinity)

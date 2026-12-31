@@ -276,7 +276,7 @@ extension ActionTarget {
         case .stack(let stack): stack.stoppingWarning
         case .session(let session): session.closingWarning
         case .app(let app): app.quittingWarning
-        case .worktree, .files, .mainline, .restartDocker, .background, .folder, .process, .copies, .container, .tab: nil
+        case .worktree, .files, .mainline, .restartDocker, .background, .folder, .process, .copies, .container, .tab, .disk: nil
         }
     }
 }

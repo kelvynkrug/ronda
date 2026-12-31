@@ -57,10 +57,18 @@ import SwiftUI
             if let title = option("--folha"), let row = monitor.board?.groups.flatMap({ $0.rows + $0.quiet }).first(where: { $0.title == title || $0.id.hasSuffix(title) }), row.action?.effect == .review {
                 monitor.act(on: row.id)
                 while monitor.review?.reading == .loading { try? await Task.sleep(for: .milliseconds(50)) }
+                // A última conversa vem de outra leitura.
+                try? await Task.sleep(for: .seconds(1))
                 if CommandLine.arguments.contains("--descartar") { monitor.discardReviewed() }
                 if CommandLine.arguments.contains("--apagar-pasta") { monitor.trashReviewedFolder() }
             }
-            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init), sampleMetric: CommandLine.arguments.contains("--metrica") ? sampleMetric : nil))
+            if CommandLine.arguments.contains("--disco") {
+                DiskInventory.Source.allCases.forEach { monitor.setExpanded("disco|\($0)", option("--abre") == "\($0)") }
+                await monitor.readDisk()
+                // Só mostra a pergunta.
+                if let title = option("--disco"), let row = DiskInventory.Source.allCases.flatMap(monitor.diskRows).first(where: { $0.title == title }) { monitor.act(on: row.id) }
+            }
+            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : CommandLine.arguments.contains("--disco") ? .disk : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init), sampleMetric: CommandLine.arguments.contains("--metrica") ? sampleMetric : nil))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host

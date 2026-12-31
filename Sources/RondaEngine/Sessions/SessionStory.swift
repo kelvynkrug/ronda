@@ -82,9 +82,10 @@ public struct SessionStory: Sendable, Equatable {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    /// O que a pessoa escreveu. As instruções que o programa junta à conversa vêm entre marcas ou com o título do arquivo.
+    /// O que a pessoa escreveu. As instruções que o programa junta à conversa vêm entre marcas ou com o título do arquivo,
+    /// e as do Orca, com um texto fixo.
     private static func typed(_ text: String?) -> String? {
-        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.hasPrefix("<"), !text.hasPrefix("# AGENTS.md"), !text.hasPrefix("[Request interrupted") else { return nil }
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.hasPrefix("<"), !text.hasPrefix("# AGENTS.md"), !text.hasPrefix("[Request interrupted"), !text.hasPrefix("You are working inside Orca") else { return nil }
         return clean(text, 280)
     }
 

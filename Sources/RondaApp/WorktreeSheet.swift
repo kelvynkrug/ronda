@@ -35,6 +35,7 @@ struct WorktreeSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let past = review.past, !review.isGone { PastView(monitor: monitor, past: past) }
             switch review.reading {
             case _ where review.isGone: notice("A pasta não está mais aqui", review.worktree.branch.flatMap { !wasTrashedHere || review.worktree.state.isDisposable ? nil : "Os commits continuam na branch \($0). Não a apague antes de levá-los para a main." } ?? "Ela foi movida ou apagada.")
             case .loading: notice("Lendo os arquivos", "Comparando com a main e com as outras worktrees do projeto.", isWorking: true)
@@ -66,6 +67,31 @@ struct WorktreeSheet: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 40)
         .padding(.horizontal, 32)
+    }
+}
+
+/// Do que tratava a última conversa que aconteceu na worktree, para lembrar antes de decidir.
+private struct PastView: View {
+    let monitor: RondaMonitor
+    let past: PastConversation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Última conversa").font(Theme.rounded(13)).accessibilityAddTraits(.isHeader)
+                Text("há " + Format.elapsed(from: past.date, to: Date())).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
+                Spacer(minLength: 4)
+                if monitor.isPastOpen {
+                    Text("aberta agora").font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
+                } else {
+                    Button("Retomar") { monitor.resumePast() }.buttonStyle(ActionButtonStyle(kind: .soft)).hint("Abre esta conversa no terminal, de onde parou.")
+                }
+            }
+            StoryLines(story: past.story)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.cartao, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 

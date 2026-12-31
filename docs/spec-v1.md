@@ -40,7 +40,6 @@ Ficam para a v2:
 
 | Ideia | O que faz |
 |---|---|
-| Registro na origem | Hooks de início e fim de sessão do Claude Code gravam worktree e tarefa, em vez de o app adivinhar |
 | Regras pela conversa | "Supabase parado há 4 h, sugira parar" vira regra visível e editável, que prepara o lote e espera o clique |
 | Dieta de MCP | Mostra o custo por MCP e sugere restringir aos projetos que o usam |
 
@@ -118,6 +117,22 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 
 - Worktrees com arquivos sem commit ou commits fora da main, sem processo dentro, em que ninguém mexe há mais de 3 dias. Vêm da mais antiga para a mais nova, com o botão e a lixeira da linha do projeto. Projeto poupado fica de fora.
 - "Mexer" é o mais novo entre a criação da worktree, o commit atual e os arquivos soltos. Abrir a pasta ou atualizar a main não conta. A mesma data ordena as worktrees por tempo parado.
+
+- A folha de qualquer worktree mostra a última conversa do Claude que aconteceu nela, de qualquer conta, e o botão Retomar a abre no terminal. O texto fica só na tela. Conversas do Codex ficam de fora: achá-las pela pasta depende do banco interno dele.
+
+### Disco
+
+O clique no mostrador Disco abre o que ocupa espaço fora das worktrees. **É a exceção à regra da Lixeira: o que sai por aqui não tem volta.** Por isso sai um item por vez, sempre com pergunta, relido no clique, e nada entra em lote, em regra nem na conversa com a IA.
+
+| Item | Ação |
+|---|---|
+| Cache do npm | `npm cache clean --force`, na pasta medida. Espera se houver instalação em curso |
+| Simuladores | `simctl delete`, só desligado e sem uso desde a leitura. Os mais parados vêm primeiro, contando de quando ligou ou desligou |
+| Imagens do Docker | `docker image rm` pelo nome, sem forçar. Só a que nenhum container usa, nem parado. A criada por último de cada nome fica de fora, porque quem remove os containers ao parar, como o Supabase, volta a precisar dela. Isso não protege um projeto preso a uma versão anterior, então a tela avisa. A pergunta e o histórico trazem todos os nomes completos |
+| Versões do iOS e Lixeira | Só o tamanho e um botão para o lugar certo |
+
+- Fora: volumes do Docker (guardam bancos), pnpm (projetos podem depender do que ele guarda), Yarn, Homebrew, caches de apps e conversas dos agentes.
+- "Liberou até": o Docker devolve o espaço aos poucos, e parte pode ser compartilhada.
 
 ### Portas em uso
 

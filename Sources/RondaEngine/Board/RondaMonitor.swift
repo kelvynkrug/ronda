@@ -14,6 +14,16 @@ public final class RondaMonitor {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: $0)])
         return true
     }
+    @ObservationIgnored var launch: @MainActor (String) -> Bool = { NSWorkspace.shared.open(URL(fileURLWithPath: $0)) }
+    /// O que ocupa espaço fora das worktrees. Só é lido com a tela do disco aberta.
+    public private(set) var disk = DiskInventory()
+    /// Leitura em curso de cada parte. Só a mais nova vale.
+    private var diskReads: [DiskInventory.Source: UUID] = [:]
+    /// Já saiu do disco, e a linha só fica para mostrar o retorno.
+    private var erased: Set<String> = []
+    @ObservationIgnored private let diskCollector: DiskCollector
+    /// Lê a última conversa de uma worktree.
+    @ObservationIgnored var readPast: @Sendable (String) -> PastConversation? = { PastConversation.latest(in: $0) }
     /// Pastas de configuração das contas do Claude.
     @ObservationIgnored var accountFolders: @MainActor () -> [String] = { SessionCollector.defaultConfigDirs() }
     /// Lê do que se tratava uma sessão.
@@ -160,6 +170,7 @@ public final class RondaMonitor {
     public init(builder: SnapshotBuilder = SnapshotBuilder(), defaults: UserDefaults = .standard, history: History = History()) {
         self.builder = builder
         baseline = Baseline.Recorder(directory: history.directory)
+        diskCollector = DiskCollector(shell: builder.shell, usage: builder.disk)
         // Fila própria: parar 12 containers não pode segurar as leituras da tela.
         actions = Actions(shell: Shell(tools: builder.shell.tools), history: history, pullRequests: builder.pullRequests)
         self.defaults = defaults
@@ -278,11 +289,12 @@ public final class RondaMonitor {
         switch action.effect {
         case .explain(let text): return finish(.note(text), on: id, after: 60)
         case .reveal(let path): return reveal(path) ? () : finish(.failed("a pasta não existe mais"), on: id)
+        case .launch(let path): return launch(path) ? () : finish(.failed("não foi possível abrir"), on: id)
         case .review: return review(id)
         case .open: return
         case .end: break
         }
-        guard let target = snapshot.target(of: row) else { return finish(.failed("o item não existe mais"), on: id) }
+        guard let target = disk.item(id).map(ActionTarget.disk) ?? snapshot.target(of: row) else { return finish(.failed("o item não existe mais"), on: id) }
         if let question = action.confirmation { return ask(question, target, on: id) }
         perform(target, accepted: nil, idleFor: snapshot.shortLimit(of: target), on: id)
     }
@@ -304,12 +316,56 @@ public final class RondaMonitor {
     public func row(_ id: String) -> Board.Row? {
         // O quadro muda junto com o retrato, e é ele que avisa a tela.
         guard board != nil, let snapshot else { return nil }
+        if let item = disk.item(id) { return diskRow(item) }
         if let row = Board.inner(id, snapshot) { return row }
         if let row = (board.map { $0.repeated + $0.ports } ?? []).first(where: { $0.id == id }) { return row }
         guard var row = Board.catalog(snapshot).first(where: { $0.row.id == id }).map({ Board.opened($0.row, snapshot, opened) }) else { return nil }
         // Os itens de dentro vêm da lista, que os mantém no lugar e segura o que tem retorno na tela.
         if let shown = board?.groups.lazy.flatMap({ $0.rows + $0.quiet }).first(where: { $0.id == id }) { row.parts = shown.parts }
         return row
+    }
+
+    // MARK: disco
+
+    public func diskRows(_ source: DiskInventory.Source) -> [Board.Row] { disk[source].filter { !erased.contains($0.id) || activities[$0.id] != nil }.map(diskRow) }
+
+    private func diskRow(_ item: DiskItem) -> Board.Row { Board.row(item, restorable: restorableInTrash, xcode: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.dt.Xcode")?.path }, Date()) }
+
+    private func restorableInTrash() -> Int {
+        (history ?? []).filter {
+            guard $0.canUndo, case .restoreWorktree(let trashed) = $0.undo, let path = trashed.trashedPath else { return false }
+            return FileManager.default.fileExists(atPath: path)
+        }.count
+    }
+
+    public var isReadingDisk: Bool { !diskReads.isEmpty }
+
+    /// Cada parte aparece assim que chega: a Lixeira demora bem mais que o resto.
+    /// `fresh` vale mais que a leitura em curso da mesma parte, que pode ter começado antes de algo sair.
+    public func readDisk(_ sources: [DiskInventory.Source] = DiskInventory.Source.allCases, fresh: Bool = false) async {
+        let sources = sources.filter { fresh || diskReads[$0] == nil }, read = UUID()
+        for source in sources { diskReads[source] = read }
+        await withTaskGroup(of: (DiskInventory.Source, (items: [DiskItem], newest: Int)?).self) { [diskCollector] group in
+            for source in sources { group.addTask { (source, await diskCollector.read(source, fresh: fresh)) } }
+            for await (source, result) in group where diskReads[source] == read {
+                diskReads[source] = nil
+                merge(source, result)
+            }
+        }
+    }
+
+    private func merge(_ source: DiskInventory.Source, _ result: (items: [DiskItem], newest: Int)?) {
+        guard let result else {
+            disk.items[source] = nil
+            disk.failed.insert(source)
+            return
+        }
+        // O que saiu e ainda tem retorno na tela fica até ele sumir.
+        let found = Set(result.items.map(\.id)), held = disk[source].filter { !found.contains($0.id) && activities[$0.id] != nil }
+        erased = erased.subtracting(found).union(held.map(\.id))
+        disk.items[source] = result.items + held
+        disk.failed.remove(source)
+        if source == .images { disk.newestImages = result.newest }
     }
 
     // MARK: linhas abertas
@@ -443,6 +499,35 @@ public final class RondaMonitor {
         let usual = accounts.first { $0.name == "padrão" } ?? ClaudeAccount(configDir: NSHomeDirectory() + "/.claude")
         review = Review(worktree: worktree, accounts: accounts, account: known ?? usual, isAccountKnown: known != nil)
         readReview()
+        readPastConversation(worktree.path)
+    }
+
+    private func readPastConversation(_ path: String) {
+        let read = readPast
+        Task {
+            let past = await Task.detached(priority: .userInitiated) { read(path) }.value
+            guard review?.worktree.path == path else { return }
+            review?.past = past
+        }
+    }
+
+    /// Se a conversa da folha já está aberta em algum terminal.
+    public var isPastOpen: Bool {
+        guard let past = review?.past, let snapshot else { return false }
+        return past.isOpen(in: snapshot.projects.flatMap(\.sessions))
+    }
+
+    public func resumePast() {
+        guard let review, let past = review.past, activities[review.activity]?.isBusy != true else { return }
+        dismiss(review.activity)
+        show(.running("Abrindo a conversa"), on: review.activity)
+        Task {
+            do {
+                try await actions.sessions.resume(past.ticket)
+                finish(.done("Conversa aberta no terminal", undo: nil), on: review.activity)
+            } catch { finish(Self.failure(error), on: review.activity) }
+            await sample()
+        }
     }
 
     public func closeReview() {
@@ -629,7 +714,7 @@ public final class RondaMonitor {
         let whole = [Board.dockerId, Board.dockerMemoryId]
         func isStack(_ id: String) -> Bool { id.hasPrefix("stack|") || id.hasPrefix("container|") }
         // Sem o Docker respondendo não há como ver se uma stack usa a pasta, e ela voltaria com a pasta na Lixeira.
-        if id.hasPrefix("worktree|") { return isDockerBusy }
+        if id.hasPrefix("worktree|") || id.hasPrefix("disk|image|") { return isDockerBusy }
         guard whole.contains(id) || isStack(id) else { return false }
         let others = activities.filter { $0.value.isBusy }.map(\.key) + reached.values.flatMap(\.self) + batches.values.filter { $0.phase == .running }.flatMap(\.covered)
         return others.contains { $0 != id && (whole.contains($0) || (whole.contains(id) && isStack($0))) }
@@ -676,6 +761,7 @@ public final class RondaMonitor {
                 reached[id] = nil
                 settled[id] = entry.id
                 finish(.done(entry.detail, undo: entry.undo == .none ? nil : entry), on: id)
+                if case .disk(let item) = target { return await reloadDisk(item) }
                 // Reiniciar não deixa o que desfazer, mas troca tudo o que se sabia dos containers.
                 if case .restartDocker = target { await readDocker() }
                 // Sem desfazer, nada mais avisa que o container parou.
@@ -688,6 +774,7 @@ public final class RondaMonitor {
             } catch {
                 reached[id] = nil
                 finish(Self.failure(error), on: id)
+                if case .disk(let item) = target { return await reloadDisk(item) }
                 if case .tab = target { return await readHistory() }
                 await reload(nil)
             }
@@ -719,6 +806,14 @@ public final class RondaMonitor {
             try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled { self?.dismiss(id) }
         }
+    }
+
+    private func reloadDisk(_ item: DiskItem) async {
+        if case .done = activities[item.id] { erased.insert(item.id) }
+        let source: DiskInventory.Source = switch item.kind { case .simulator: .simulators; case .image: .images; case .npmCache: .npm; case .runtime: .runtimes; case .trash: .trash }
+        async let reading: Void = readDisk([source], fresh: true)
+        await readHistory()
+        await reading
     }
 
     private func reload(_ changed: Undo?) async {

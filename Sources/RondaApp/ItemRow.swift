@@ -145,6 +145,10 @@ extension Board.Row.Kind {
         case .process: "cpu"
         case .container: "shippingbox"
         case .port: "network"
+        case .image: "square.stack.3d.up"
+        case .cache: "archivebox"
+        case .runtime: "square.and.arrow.down"
+        case .trash: "trash"
         }
     }
 }

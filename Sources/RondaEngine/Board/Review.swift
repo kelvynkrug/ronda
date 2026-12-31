@@ -11,6 +11,8 @@ public struct Review: Sendable, Equatable {
     public var account: ClaudeAccount
     /// Há conversa desta conta na pasta ou no projeto, ou o usuário a escolheu.
     public var isAccountKnown: Bool
+    /// Última conversa que aconteceu nela. Fica só na tela.
+    public var past: PastConversation?
     /// A pasta saiu do lugar, e a folha só mostra o retorno.
     public var isGone = false
 

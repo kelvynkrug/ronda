@@ -3,7 +3,7 @@ import Foundation
 public struct SnapshotBuilder: Sendable {
     public let roots: [String]
     let shell: Shell
-    private let disk: DiskUsage
+    let disk: DiskUsage
     private let fetch: FetchPolicy
     let pullRequests: PullRequests
     private let meter = LoadMeter()

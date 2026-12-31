@@ -16,6 +16,7 @@ enum ActionTarget: Sendable, Equatable {
     case tab(BrowserTab, browser: Int32)
     /// Apagar só a pasta de uma worktree cujo trabalho está em commit na própria branch, mesmo fora da main.
     case folder(Worktree)
+    case disk(DiskItem)
     /// Descartar os arquivos soltos, como estavam na folha.
     case files(Worktree, LooseWork)
     /// Abrir uma sessão que leva o trabalho para a main.
@@ -32,6 +33,7 @@ struct Actions: Sendable {
     var background: BackgroundActions
     var processes = ProcessActions()
     var tabs: BrowserTabs
+    var disk: DiskActions
 
     init(shell: Shell = Shell(), history: History, worktrees: WorktreeActions? = nil, pullRequests: PullRequests? = nil) {
         self.history = history
@@ -39,6 +41,7 @@ struct Actions: Sendable {
         apps = AppActions(shell: shell)
         background = BackgroundActions(shell: shell)
         tabs = BrowserTabs(shell: shell)
+        disk = DiskActions(shell: shell)
         sessions = SessionActions(shell: shell, scripts: history.directory.appendingPathComponent("retomar"))
         self.worktrees = worktrees ?? WorktreeActions(shell: shell, registries: history.directory.appendingPathComponent("worktrees"), pullRequests: pullRequests)
     }
@@ -145,6 +148,11 @@ struct Actions: Sendable {
             return try await record(HistoryEntry(title: current.name, detail: detail, undo: current.isTemporary ? .none : .startStack(containers: [current.id]))) { _ in
                 try await stacks.stop([current.id]) { _ in }
             }
+        case .disk(let shown):
+            try await disk.check(shown, accepted: accepted)
+            await progress("Apagando")
+            let title = [shown.name, shown.version].compactMap(\.self).joined(separator: " · ")
+            return try await record(HistoryEntry(title: title, detail: shown.outcome, undo: .none)) { _ in try await disk.erase(shown) }
         case .tab(let shown, let browser):
             await progress("Fechando")
             // O título fica fora do disco.

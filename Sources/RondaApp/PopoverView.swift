@@ -96,6 +96,8 @@ struct PopoverView: View {
             ForEach(board.cards) { BatchCard(monitor: monitor, batch: $0) }
             ForEach(board.groups) { GroupView(monitor: monitor, board: board, group: $0, startsExpanded: startsExpanded) }
             if !board.forgotten.isEmpty { forgotten(board.forgotten) }
+            // O mostrador também abre, mas nada nele diz que há simuladores e imagens lá dentro.
+            SectionHeader(title: "Disco", weight: "simuladores, Docker e npm", isExpanded: false, opensScreen: true) { screen = .disk }
             if !board.repeated.isEmpty { repeated(board.repeated) }
             if !board.ports.isEmpty { ports(board.ports) }
             OrphansView(monitor: monitor, orphans: board.orphans, kept: board.kept)

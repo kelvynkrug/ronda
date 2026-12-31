@@ -135,6 +135,8 @@ struct SectionHeader<Accessory: View>: View {
     var notice: (text: String, isSafe: Bool)?
     /// Se há sessão trabalhando ou em pausa no que está recolhido.
     var presence: Board.Row.Presence?
+    /// Leva a outra tela em vez de abrir no lugar.
+    var opensScreen = false
     var toggle: () -> Void
     /// Só aparece com o mouse no título, mas o VoiceOver o encontra sempre.
     @ViewBuilder var accessory: Accessory
@@ -157,7 +159,7 @@ struct SectionHeader<Accessory: View>: View {
                 .frame(height: 30)
                 .contentShape(.rect)
             }
-            .accessibilityValue((isExpanded ? "aberto" : "fechado") + (presence == .online ? ", com sessão ativa" : "") + (notice.map { ", " + $0.text } ?? ""))
+            .accessibilityValue((opensScreen ? weight : isExpanded ? "aberto" : "fechado") + (presence == .online ? ", com sessão ativa" : "") + (notice.map { ", " + $0.text } ?? ""))
             .accessibilityAddTraits(.isHeader)
             accessory.opacity(hovering ? 1 : 0.001)
             Button(action: toggle) {
@@ -176,8 +178,8 @@ struct SectionHeader<Accessory: View>: View {
 }
 
 extension SectionHeader where Accessory == EmptyView {
-    init(title: String, weight: String = "", isExpanded: Bool, notice: (text: String, isSafe: Bool)? = nil, toggle: @escaping () -> Void) {
-        self.init(title: title, weight: weight, isExpanded: isExpanded, notice: notice, toggle: toggle) { EmptyView() }
+    init(title: String, weight: String = "", isExpanded: Bool, notice: (text: String, isSafe: Bool)? = nil, opensScreen: Bool = false, toggle: @escaping () -> Void) {
+        self.init(title: title, weight: weight, isExpanded: isExpanded, notice: notice, opensScreen: opensScreen, toggle: toggle) { EmptyView() }
     }
 }
 

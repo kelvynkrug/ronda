@@ -122,7 +122,7 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 
 ### Disco
 
-O clique no mostrador Disco abre o que ocupa espaço fora das worktrees. **É a exceção à regra da Lixeira: o que sai por aqui não tem volta.** Por isso sai um item por vez, sempre com pergunta, relido no clique, e nada entra em lote, em regra nem na conversa com a IA.
+O clique no mostrador Disco, ou na linha Disco da lista, abre o que ocupa espaço fora das worktrees. **É a exceção à regra da Lixeira: o que sai por aqui não tem volta.** Por isso sai um item por vez, sempre com pergunta, relido no clique, e nada entra em lote, em regra nem na conversa com a IA.
 
 | Item | Ação |
 |---|---|

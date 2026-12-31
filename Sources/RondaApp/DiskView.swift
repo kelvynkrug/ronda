@@ -34,7 +34,7 @@ struct DiskView: View {
             if !single.isEmpty { card(single).padding(.bottom, 6) }
             if monitor.disk.failed.contains(.npm) { note("Não deu para medir o cache do npm.").padding(.bottom, 6) }
             section(.simulators, "Simuladores", "Do que está parado há mais tempo ao mais recente. Vão junto os apps e os dados do aparelho.")
-            section(.images, "Imagens do Docker", "Nenhum container usa, nem parado, e não achei projeto que peça a versão na pasta Projetos. O Docker não guarda o último uso, então vale há quanto tempo ela está no Mac. A mais nova de cada nome fica de fora.")
+            section(.images, "Imagens do Docker", "Nenhum container usa, nem parado, e não achei projeto que peça a versão nas pastas de projetos. O Docker não guarda o último uso, então vale há quanto tempo ela está no Mac. A mais nova de cada nome fica de fora.")
             section(.runtimes, "Versões do iOS", "São usadas pelos simuladores. Apagar é pelo Xcode, em Ajustes, Componentes.")
         }
         .padding(EdgeInsets(top: 4, leading: 12, bottom: 16, trailing: 12))

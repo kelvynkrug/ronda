@@ -24,7 +24,7 @@ struct DiskTests {
     private var usage: DiskUsage { DiskUsage(shell: shell, cacheURL: root.appendingPathComponent("disk.json")) }
     private var collector: DiskCollector { DiskCollector(shell: shell, usage: usage, xcrun: root.path + "/xcrun", home: root.path) }
     private func actions(_ processes: [ProcessSample] = []) -> DiskActions {
-        DiskActions(shell: shell, xcrun: root.path + "/xcrun", home: root.path, processes: { processes })
+        DiskActions(shell: shell, xcrun: root.path + "/xcrun", home: root.path, folders: ProjectFolders(fixed: [root.path]), processes: { processes })
     }
     private func clean() { try? FileManager.default.removeItem(at: root) }
 
@@ -188,6 +188,7 @@ struct DiskTests {
         }
         #expect(wide.demand(for: ["public.ecr.aws/supabase/studio:2026.10.05"]) == DiskItem.Demand(isCertain: false))
         #expect(ImageDemand(roots: [root.path + "/nao-existe"]).demand(for: ["redis:8"]) == DiskItem.Demand(isCertain: false))
+        #expect(ImageDemand(roots: []).demand(for: ["redis:8"]) == DiskItem.Demand(isCertain: false))
         for maybe in ["x:1", "postgres:15"] { #expect(demand.demand(for: [maybe]) == DiskItem.Demand(projects: ["loja"], isCertain: false)) }
         for free in ["redis:8", "mongo:4", "escondida:1"] { #expect(demand.demand(for: [free]).projects.isEmpty) }
     }
@@ -205,17 +206,17 @@ struct DiskTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("2".utf8).write(to: folder.appendingPathComponent("postgres-version"))
         var collector = collector
-        collector.roots = [root.path + "/projetos"]
+        collector.folders = ProjectFolders(fixed: [root.path + "/projetos"])
         let items = try #require(await collector.read(.images, fresh: false)).sorted { $0.id < $1.id }
         let now = try #require(ISO8601DateFormatter().date(from: "2026-12-20T10:00:00Z"))
         let rows = items.map { Board.row($0, restorable: { 0 }, xcode: { nil }, now) }
         #expect(rows.map(\.detail) == ["no Mac há 12 d · 1", "lojas pede · 2"] && rows.map(\.tone) == [.quiet, .attention])
         // Um projeto que passou a pedir a imagem depois da leitura segura a ação.
         var actions = actions()
-        actions.roots = collector.roots
+        actions.folders = collector.folders
         try Data("1".utf8).write(to: folder.appendingPathComponent("postgres-version"))
         try tool("docker", "case \"$1\" in image) echo sha256:a;; esac")
-        await #expect(throws: ActionError("algum projeto mudou o que pede. Confira de novo")) { try await actions.check(items[0], accepted: items[0].question) }
+        await #expect(throws: ActionError("o que os projetos pedem mudou. Confira de novo")) { try await actions.check(items[0], accepted: items[0].question) }
         #expect(items[0].question?.contains("não dá para garantir") == true && items[1].question?.hasPrefix("lojas pede supabase/postgres:2") == true)
     }
 

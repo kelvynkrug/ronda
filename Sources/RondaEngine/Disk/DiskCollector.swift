@@ -6,7 +6,7 @@ struct DiskCollector: Sendable {
     var xcrun = "/usr/bin/xcrun"
     var home = NSHomeDirectory()
     /// Onde ficam os projetos que podem pedir uma imagem.
-    var roots: [String] = []
+    var folders = ProjectFolders(fixed: [])
 
     func read(_ source: DiskInventory.Source, fresh: Bool) async -> [DiskItem]? {
         switch source {
@@ -85,7 +85,7 @@ struct DiskCollector: Sendable {
         guard let result = try? await shell.run(.docker, ["system", "df", "-v", "--format", "{{json .Images}}"], timeout: 60), result.ok,
               let lines = try? JSONDecoder().decode([ImageLine].self, from: result.stdout) else { return nil }
         var found = Self.leftovers(lines)
-        async let projects = ImageDemand(roots: roots)
+        async let projects = folders.imageDemand()
         let pulled = await pullDates(found)
         let asked = await projects
         for index in found.indices {

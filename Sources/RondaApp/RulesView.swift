@@ -35,6 +35,7 @@ struct RulesView: View {
                     hours: monitor.rules.stackHours
                 ) { monitor.change(.stacks(hours: $0)) }
             }
+            FoldersSection(monitor: monitor)
             Text("Projetos").font(Theme.rounded(13)).padding(EdgeInsets(top: 18, leading: 10, bottom: 2, trailing: 10)).accessibilityAddTraits(.isHeader)
             note("Desligado, ele nunca é sugerido. Os botões de cada linha continuam.").padding(.bottom, 8)
             VStack(spacing: 0) {
@@ -50,6 +51,91 @@ struct RulesView: View {
 
     private func note(_ text: String) -> some View {
         Text(text).font(.system(size: 12)).foregroundStyle(Theme.mudo).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
+    }
+}
+
+/// Onde a Ronda procura repositórios. Ela acha sozinha, e aqui dá para tirar e pôr.
+private struct FoldersSection: View {
+    let monitor: RondaMonitor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Pastas de projetos").font(Theme.rounded(13)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Adicionar") { FolderChooser.shared.open(monitor) }.buttonStyle(ActionButtonStyle(kind: .plain)).hint("Escolher outra pasta, inclusive em Mesa, Documentos, Downloads ou num disco externo")
+            }
+            .padding(EdgeInsets(top: 14, leading: 10, bottom: 0, trailing: 4))
+            Text("A Ronda acha sozinha as que têm repositórios git, dentro da sua pasta pessoal.")
+                .font(.system(size: 12)).foregroundStyle(Theme.mudo).fixedSize(horizontal: false, vertical: true)
+                .padding(EdgeInsets(top: 0, leading: 10, bottom: 8, trailing: 10))
+            if !monitor.folders.isEmpty {
+                VStack(spacing: 0) { ForEach(monitor.folders) { row($0) } }
+                    .padding(4)
+                    .background(Theme.cartao, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
+    }
+
+    private func row(_ folder: ProjectFolder) -> some View {
+        let isRemoved = folder.state == .removed
+        return HStack(spacing: 10) {
+            RowIcon(name: "folder")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: folder.name).font(.system(size: 13, weight: .medium)).foregroundStyle(isRemoved ? Theme.mudo : Theme.texto).lineLimit(1).truncationMode(.middle)
+                Text(detail(folder.state)).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
+            }
+            Spacer(minLength: 4)
+            if isRemoved {
+                Button("Incluir") { try? monitor.addFolder(folder.path) }.buttonStyle(ActionButtonStyle(kind: .soft)).accessibilityLabel("Incluir \(folder.name)")
+            } else {
+                Button("Tirar") { monitor.removeFolder(folder) }.buttonStyle(ActionButtonStyle(kind: .soft))
+                    .hint("A Ronda deixa de olhar esta pasta. Nada é apagado.").accessibilityLabel("Tirar \(folder.name)")
+            }
+        }
+        .padding(.horizontal, 6).frame(height: 44)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func detail(_ state: ProjectFolder.State) -> String {
+        switch state {
+        case .searching: "Procurando…"
+        case .found(0): "Nenhum repositório até 3 pastas abaixo"
+        case .found(let count): Format.count(count, "repositório", "repositórios")
+        case .missing: "Não está neste Mac agora"
+        case .locked: "Sem permissão para ler"
+        case .removed: "Fora da Ronda"
+        }
+    }
+}
+
+/// A janela de escolher pasta. O popover fecha quando ela abre, então a recusa aparece nela mesma.
+@MainActor private final class FolderChooser: NSObject, NSOpenSavePanelDelegate {
+    static let shared = FolderChooser()
+    private var panel: NSOpenPanel?
+    private var monitor: RondaMonitor?
+
+    func open(_ monitor: RondaMonitor) {
+        NSApp.activate()
+        if let panel { return panel.makeKeyAndOrderFront(nil) }
+        let panel = NSOpenPanel()
+        (self.panel, self.monitor) = (panel, monitor)
+        (panel.canChooseFiles, panel.canChooseDirectories) = (false, true)
+        (panel.prompt, panel.message) = ("Adicionar", "Escolha a pasta onde ficam seus projetos")
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        panel.delegate = self
+        panel.begin { response in
+            MainActor.assumeIsolated {
+                if response == .OK, let url = panel.url { try? monitor.addFolder(url.path) }
+                self.panel = nil
+            }
+        }
+    }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        do { try monitor?.checkFolder(url.path) } catch let error as ActionError {
+            throw NSError(domain: "Ronda", code: 1, userInfo: [NSLocalizedDescriptionKey: error.message])
+        }
     }
 }
 

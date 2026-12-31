@@ -19,7 +19,10 @@ let options = Set(arguments.dropFirst())
 let allowed: Set<String> = arguments.first == "snapshot" ? ["--json", "--fetch"] : ["--fetch"]
 guard let command = arguments.first, ["snapshot", "baseline"].contains(command), options.isSubset(of: allowed) else { fail(usage) }
 
-let snapshot = await SnapshotBuilder().build(fetchingRemotes: options.contains("--fetch"))
+// As pastas escolhidas em Ajustes valem aqui também.
+let folders = ProjectFolders()
+folders.load(UserDefaults(suiteName: "com.kelvynkrug.ronda"))
+let snapshot = await SnapshotBuilder(folders: folders).build(fetchingRemotes: options.contains("--fetch"))
 
 if command == "baseline" {
     do {

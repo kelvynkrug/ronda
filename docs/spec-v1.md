@@ -128,7 +128,7 @@ O clique no mostrador Disco, ou na linha Disco da lista, abre o que ocupa espaç
 |---|---|
 | Cache do npm | `npm cache clean --force`, na pasta medida. Espera se houver instalação em curso |
 | Simuladores | `simctl delete`, só desligado e sem uso desde a leitura. Os mais parados vêm primeiro, contando de quando ligou ou desligou |
-| Imagens do Docker | `docker image rm` pelo nome, sem forçar. Só a que nenhum container usa, nem parado. A criada por último de cada nome fica de fora, porque quem remove os containers ao parar, como o Supabase, volta a precisar dela. As que algum projeto pede, no compose, no Dockerfile ou nas versões guardadas em `supabase/.temp`, ficam recolhidas à parte, com o nome dele, e são relidas no clique. Versão em variável sem valor vale para qualquer uma daquela imagem, na dúvida; o `.env` não é lido, porque guarda senhas. Só a pasta Projetos é vista. O Docker não guarda o último uso: a data é a de quando a imagem chegou ao Mac. A pergunta e o histórico trazem todos os nomes completos |
+| Imagens do Docker | `docker image rm` pelo nome, sem forçar. Só a que nenhum container usa, nem parado. A criada por último de cada nome fica de fora, porque quem remove os containers ao parar, como o Supabase, volta a precisar dela. As que algum projeto pede, no compose, no Dockerfile ou nas versões guardadas em `supabase/.temp`, ficam recolhidas à parte, com o nome dele, e são relidas no clique. Versão em variável sem valor vale para qualquer uma daquela imagem, na dúvida; o `.env` não é lido, porque guarda senhas. Só as pastas de projetos são vistas, e com uma delas tirada, vazia ou sem leitura a Ronda não garante que ninguém pede a imagem. O Docker não guarda o último uso: a data é a de quando a imagem chegou ao Mac. A pergunta e o histórico trazem todos os nomes completos |
 | Versões do iOS e Lixeira | Só o tamanho e um botão para o lugar certo |
 
 - Fora: volumes do Docker (guardam bancos), pnpm (projetos podem depender do que ele guarda), Yarn, Homebrew, caches de apps e conversas dos agentes.
@@ -149,7 +149,9 @@ O clique no mostrador Disco, ou na linha Disco da lista, abre o que ocupa espaç
 
 ### Worktrees
 
-- Descoberta: repositórios git em `~/Projetos` até três níveis (Padaria e Vitrine ficam em `Pessoal/Lojas/`), depois `git worktree list --porcelain`.
+- Pastas de projetos: a cada varredura, a Ronda acha sozinha as pastas da pasta pessoal que têm algum repositório git até três níveis. Em Ajustes dá para tirar uma delas ou adicionar outra, e a escolha fica guardada. Tirar só faz a Ronda parar de olhar, e o projeto marcado para nunca ser sugerido continua protegido.
+- Mesa, Documentos e Downloads não entram sozinhas, porque olhar lá faz o macOS pedir permissão. A pasta pessoal inteira não é aceita.
+- Descoberta: repositórios git até três níveis dentro dessas pastas, depois `git worktree list --porcelain`.
 - Estado de cada worktree que não é a principal:
 
 | Estado | Regra | Ação |
@@ -186,7 +188,7 @@ O clique no mostrador Disco, ou na linha Disco da lista, abre o que ocupa espaç
 - Projeto é o repositório principal. Worktrees herdam o projeto do repositório de origem, mesmo fora da pasta dele (há worktree em `/private/tmp` e em `~/orca/workspaces`).
 - Processo entra no projeto cujo caminho contém o cwd dele.
 - Stack do Docker entra pelo diretório do compose. O nome igual ao da pasta só vale quando não há diretório informado.
-- Diretório dentro de `~/Projetos` que não é de nenhum repositório (como `~/Projetos/Acme`) agrupa pela pasta de primeiro nível.
+- Diretório dentro de uma pasta de projetos que não é de nenhum repositório agrupa pela pasta de primeiro nível.
 - O que não casa vai para "Sem projeto".
 
 ## Ações

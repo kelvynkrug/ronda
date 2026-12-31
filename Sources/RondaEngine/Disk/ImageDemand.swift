@@ -14,7 +14,11 @@ struct ImageDemand: Sendable {
     private static let supabase = ["postgres-version": "postgres", "rest-version": "postgrest", "storage-version": "storage-api", "gotrue-version": "gotrue"]
     private static let depth = 8
 
-    init(roots: [String] = []) { for root in roots { visit(root, project: nil, level: 0) } }
+    /// Sem nenhuma pasta para olhar, a falta de pedido também não prova nada.
+    init(roots: [String], isIncomplete: Bool = false) {
+        self.isIncomplete = isIncomplete || roots.isEmpty
+        for root in roots { visit(root, project: nil, level: 0) }
+    }
 
     func demand(for references: [String]) -> DiskItem.Demand {
         func names(_ from: [String: Set<String>], _ key: (String) -> String) -> [String] {
@@ -66,7 +70,7 @@ struct ImageDemand: Sendable {
     }
 
     /// `nil` quando a pasta não abre. Atalho não conta como pasta, o que também evita voltas sem fim.
-    private static func entries(_ folder: String) -> [(name: String, isFolder: Bool)]? {
+    static func entries(_ folder: String) -> [(name: String, isFolder: Bool)]? {
         guard let directory = opendir(folder) else { return nil }
         defer { closedir(directory) }
         var found: [(String, Bool)] = []

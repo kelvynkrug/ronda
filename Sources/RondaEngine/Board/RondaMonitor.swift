@@ -95,6 +95,29 @@ public final class RondaMonitor {
     private static let keptKey = "orfaosMantidos"
     private var kept: Set<String> { Set(defaults.stringArray(forKey: Self.keptKey) ?? []) }
 
+    // MARK: pastas de projetos
+
+    public private(set) var folders: [ProjectFolder] = []
+
+    public func checkFolder(_ path: String) throws { _ = try builder.folders.check(path) }
+
+    public func addFolder(_ path: String) throws {
+        let path = try builder.folders.add(path)
+        show(ProjectFolder(path: path, state: .searching, isAutomatic: folders.first { $0.path == path }?.isAutomatic ?? false))
+    }
+
+    /// A Ronda só para de olhar: nada sai do disco. A que ela acha sozinha continua na lista, para poder voltar.
+    public func removeFolder(_ folder: ProjectFolder) {
+        builder.folders.remove(folder.path)
+        show(ProjectFolder(path: folder.path, state: .removed, isAutomatic: folder.isAutomatic))
+    }
+
+    private func show(_ folder: ProjectFolder) {
+        builder.folders.save(defaults)
+        folders = (folders.filter { $0.path != folder.path } + (folder.state != .removed || folder.isAutomatic ? [folder] : [])).sorted { $0.path < $1.path }
+        refresh()
+    }
+
     // MARK: regras de limpeza
 
     private static let rulesKey = "regras"
@@ -151,10 +174,11 @@ public final class RondaMonitor {
         self.builder = builder
         baseline = Baseline.Recorder(directory: history.directory)
         docker = DockerTracker(shell: builder.shell)
-        diskTracker = DiskTracker(collector: DiskCollector(shell: builder.shell, usage: builder.disk, roots: builder.roots))
+        diskTracker = DiskTracker(collector: DiskCollector(shell: builder.shell, usage: builder.disk, folders: builder.folders))
         // Fila própria: parar 12 containers não pode segurar as leituras da tela.
         actions = Actions(shell: Shell(tools: builder.shell.tools), history: history, pullRequests: builder.pullRequests)
-        actions.disk.roots = builder.roots
+        actions.disk.folders = builder.folders
+        builder.folders.load(defaults)
         self.defaults = defaults
         arrangement = Arrangement(
             grouping: defaults.string(forKey: Self.groupingKey).flatMap(Arrangement.Grouping.init) ?? .project,
@@ -758,8 +782,9 @@ public final class RondaMonitor {
         isScanning = true
         repeat {
             needsRescan = false
-            scan = await builder.scan()
+            scan = await builder.scan(sparing: Array(rules.spared.keys))
         } while needsRescan
+        folders = scan?.folders ?? []
         isScanning = false
         // A main ou outra worktree podem ter mudado sem que esta mude.
         readReview()

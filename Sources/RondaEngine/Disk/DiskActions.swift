@@ -5,7 +5,7 @@ struct DiskActions: Sendable {
     let shell: Shell
     var xcrun = "/usr/bin/xcrun"
     var home = NSHomeDirectory()
-    var roots: [String] = []
+    var folders = ProjectFolders(fixed: [])
     var processes: @Sendable () -> [ProcessSample] = { ProcessCollector.collect() }
 
     /// Relê o item antes de apagar. O que mudou desde a leitura não sai com a resposta antiga.
@@ -22,7 +22,7 @@ struct DiskActions: Sendable {
                 guard let found = try? await shell.run(.docker, ["image", "inspect", "--format", "{{.Id}}", reference]), found.ok else { throw ActionError("ela já foi apagada, ou o Docker não respondeu") }
                 guard found.trimmed == id else { throw ActionError("\(reference) agora é outra imagem. Confira de novo") }
             }
-            guard ImageDemand(roots: roots).demand(for: references) == shown.demand else { throw ActionError("algum projeto mudou o que pede. Confira de novo") }
+            guard folders.imageDemand().demand(for: references) == shown.demand else { throw ActionError("o que os projetos pedem mudou. Confira de novo") }
             guard let users = try? await shell.run(.docker, ["ps", "-a", "--filter", "ancestor=" + id, "--format", "{{.Names}}"]), users.ok else { throw ActionError("o Docker não respondeu") }
             guard users.trimmed.isEmpty else { throw ActionError("há um container feito a partir dela: \(users.trimmed.split(whereSeparator: \.isNewline)[0])") }
         case .npmCache:

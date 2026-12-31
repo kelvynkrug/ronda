@@ -57,7 +57,7 @@ public struct DiskItem: Sendable, Equatable, Identifiable {
         let size = bytes.map { ", " + Format.size($0) } ?? ""
         return switch kind {
         case .simulator: "Apaga “\(name)” (\(version ?? "sem versão")) com os apps e os dados dele\(size). Não dá para desfazer. Apagar?"
-        case .image where demand.projects.isEmpty: "Apaga \(references ?? "a imagem sem nome")\(size). \(demand.isCertain ? "Nenhum compose, Dockerfile ou Supabase da pasta Projetos pede esta versão." : "Não achei projeto que peça esta versão, mas não dá para garantir.") Nem toda imagem dá para baixar de novo, e a que foi feita aqui só volta sendo refeita. Apagar?"
+        case .image where demand.projects.isEmpty: "Apaga \(references ?? "a imagem sem nome")\(size). \(demand.isCertain ? "Nenhum compose, Dockerfile ou Supabase das pastas de projetos pede esta versão." : "Não achei projeto que peça esta versão, mas não dá para garantir.") Nem toda imagem dá para baixar de novo, e a que foi feita aqui só volta sendo refeita. Apagar?"
         case .image: "\(askers ?? "") \(references ?? "esta imagem")\(size). Para subir de novo, o projeto teria de baixá-la, se ela ainda existir. Apagar mesmo assim?"
         case .npmCache: "Apaga os pacotes guardados\(size). O npm baixa de novo o que precisar, e as próximas instalações demoram mais. Apagar?"
         case .runtime, .trash: nil

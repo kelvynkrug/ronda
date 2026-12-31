@@ -13,7 +13,7 @@ import SwiftUI
         let showsWarnings = CommandLine.arguments.contains("--avisos")
         // Preferências à parte, para a captura não mudar as escolhas do usuário.
         let preferences = FileManager.default.temporaryDirectory.appendingPathComponent("ronda-captura-\(getpid())").path
-        let monitor = RondaMonitor(builder: SnapshotBuilder(isOffline: !showsWarnings), defaults: UserDefaults(suiteName: preferences)!)
+        let monitor = RondaMonitor(builder: SnapshotBuilder(folders: option("--pasta-pessoal").map { ProjectFolders(home: $0) } ?? ProjectFolders(), isOffline: !showsWarnings), defaults: UserDefaults(suiteName: preferences)!)
         monitor.arrange(by: option("--agrupar").flatMap(Arrangement.Grouping.init), order: option("--ordenar").flatMap(Arrangement.Order.init))
         monitor.useSampleTabs(sampleTabs())
         monitor.useSampleStory(
@@ -26,7 +26,9 @@ import SwiftUI
             while !states, monitor.board == nil { try? await Task.sleep(for: .milliseconds(100)) }
             if !states { try? await Task.sleep(for: .seconds(option("--espera").flatMap(Double.init) ?? 4)) }
             if CommandLine.arguments.contains("--recolhido") { for group in monitor.board?.groups ?? [] { monitor.setExpanded(group.id, false) } }
-            // As preferências da captura são à parte, então isto não muda as regras do usuário.
+            // As preferências da captura são à parte, então isto não muda as pastas nem as regras do usuário.
+            if let path = option("--tirar"), let folder = monitor.folders.first(where: { $0.path.hasSuffix(path) }) { monitor.removeFolder(folder) }
+            if let path = option("--incluir") { try? monitor.addFolder(path) }
             if let hours = option("--stacks").flatMap(Int.init) { monitor.change(.stacks(hours: hours)) }
             if let name = option("--poupar"), let project = monitor.ruleProjects.first(where: { $0.name == name }) { monitor.change(.project(id: project.id, name: name, isSpared: true)) }
             // Abre as linhas feitas de outras, como a do Docker.

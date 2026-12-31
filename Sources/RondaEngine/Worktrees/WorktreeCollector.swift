@@ -27,9 +27,11 @@ public struct WorktreeCollector: Sendable {
         self.pullRequests = pullRequests
     }
 
+    static let depth = 3
+
     /// Repositórios principais até `depth` níveis abaixo das raízes. Pasta com arquivo `.git` é worktree
     /// ligada e chega pelo repositório dela.
-    static func discover(roots: [String], depth: Int = 3) -> [String] {
+    static func discover(roots: [String], depth: Int = depth) -> [String] {
         let manager = FileManager.default
         var found: [String] = []
         func visit(_ path: String, _ level: Int) {
@@ -46,7 +48,8 @@ public struct WorktreeCollector: Sendable {
             }
         }
         roots.forEach { visit($0, 0) }
-        return found.sorted()
+        // Uma pasta escolhida pode estar dentro de outra.
+        return Set(found).sorted()
     }
 
     static func parseList(_ text: String) -> [WorktreeEntry] {

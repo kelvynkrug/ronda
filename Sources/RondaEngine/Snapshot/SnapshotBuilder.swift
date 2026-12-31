@@ -1,7 +1,7 @@
 import Foundation
 
 public struct SnapshotBuilder: Sendable {
-    public let roots: [String]
+    let folders: ProjectFolders
     let shell: Shell
     let disk: DiskUsage
     private let fetch: FetchPolicy
@@ -10,9 +10,11 @@ public struct SnapshotBuilder: Sendable {
     /// Sem `git fetch` nem `gh`.
     private let isOffline: Bool
 
-    public init(roots: [String] = [NSHomeDirectory() + "/Projetos"], shell: Shell = Shell(), isOffline: Bool = false) {
+    init(roots: [String], shell: Shell = Shell(), isOffline: Bool = false) { self.init(folders: ProjectFolders(fixed: roots), shell: shell, isOffline: isOffline) }
+
+    public init(folders: ProjectFolders = ProjectFolders(), shell: Shell = Shell(), isOffline: Bool = false) {
         self.isOffline = isOffline
-        self.roots = roots
+        self.folders = folders
         self.shell = shell
         disk = DiskUsage(shell: shell)
         fetch = FetchPolicy(shell: shell)
@@ -30,17 +32,27 @@ public struct SnapshotBuilder: Sendable {
     }
 
     /// Parte lenta: repositórios e estado de cada worktree. O que ela encontra vale para várias amostras.
-    func scan() async -> WorktreeScan {
+    /// `spared` são os projetos que o usuário protege. Eles valem mesmo fora das pastas olhadas, senão perderiam a proteção.
+    func scan(sparing spared: [String] = []) async -> WorktreeScan {
         let start = Date(), hasGit = shell.tools.path(.git) != nil
         let collector = WorktreeCollector(shell: shell, disk: disk, pullRequests: pullRequests)
-        let (repositories, failed) = await collector.repositories(roots: roots)
+        var folders = folders.list()
+        let watched = folders.watched, protected = spared.filter { $0.hasPrefix("/") }
+        var (repositories, failed) = await collector.repositories(roots: watched + protected)
+        let visible = repositories.filter { repository in watched.contains { PathMatch.contains($0, repository.path) } }
+        for index in folders.indices where folders[index].state != .removed {
+            let path = folders[index].path
+            folders[index].state = if ImageDemand.entries(path) != nil { .found(repositories: visible.count { PathMatch.contains(path, $0.path) }) }
+                else { FileManager.default.fileExists(atPath: path) ? .locked : .missing }
+        }
+        repositories += protected.filter { path in !repositories.contains { $0.path == path } }.map { Repository(path: $0, linked: []) }
         let processes = ProcessCollector.collect(), idle = ProcessTree(processes).idleTerminals()
         let worktrees = await collector.collect(
-            repositories, cwds: Self.settledDirectories(processes.filter { !idle.contains($0.pid) }),
+            visible, cwds: Self.settledDirectories(processes.filter { !idle.contains($0.pid) }),
             terminals: ProcessTree(processes).openTerminals(idle).compactMap(\.cwd)
         )
         return WorktreeScan(
-            repositories: repositories, worktrees: worktrees,
+            folders: folders, repositories: repositories, worktrees: worktrees,
             warnings: hasGit
                 ? failed.map { "não foi possível listar as worktrees de \($0)" } + (await fetch.failures)
                 : ["git não encontrado, worktrees não foram lidas"],
@@ -57,7 +69,7 @@ public struct SnapshotBuilder: Sendable {
     /// Atualiza o `origin` e os PRs dos repositórios com worktrees. Devolve se algo foi consultado agora, mesmo com falha.
     @discardableResult func fetchRemotes() async -> Bool {
         guard !isOffline else { return false }
-        let (repositories, _) = await WorktreeCollector(shell: shell, disk: disk).repositories(roots: roots)
+        let (repositories, _) = await WorktreeCollector(shell: shell, disk: disk).repositories(roots: folders.paths())
         async let answers = pullRequests.refresh(repositories)
         let fetched = await withTaskGroup(of: Bool.self) { group in
             for repository in repositories where !repository.linked.isEmpty {
@@ -73,7 +85,7 @@ public struct SnapshotBuilder: Sendable {
         let processes = ProcessCollector.collect()
         let (load, shares) = await meter.read(processes)
         let sessions = SessionCollector.collect(processes: processes, files: SessionCollector.readFiles(), shares: shares, own: getpid())
-        let grouper = ProjectGrouper(repositories: scan.repositories, roots: roots)
+        let grouper = ProjectGrouper(repositories: scan.repositories, roots: scan.folders.watched)
         let orphans = OrphanCollector.collect(
             processes: processes, ownedPids: sessions.ownedPids, isInsideProject: { grouper.project(for: $0) != nil }
         )
@@ -100,6 +112,7 @@ public struct SnapshotBuilder: Sendable {
 }
 
 struct WorktreeScan: Sendable {
+    var folders: [ProjectFolder]
     var repositories: [Repository]
     var worktrees: [Worktree]
     var warnings: [String]

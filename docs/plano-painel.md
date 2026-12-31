@@ -67,7 +67,7 @@ Três tamanhos, sem perder função em nenhum: fechado (466 × 678), aberto em p
 | Situação | Navegação | Conteúdo |
 |---|---|---|
 | Fechado | Na lateral | Uma coluna; o detalhe cobre a lista |
-| Aberto em pé | Barra embaixo | Lista e detalhe |
+| Aberto em pé | Barra embaixo | Lista e detalhe, com divisa que se arrasta, encaixa na dobra e fica onde a pessoa deixou |
 | Aberto deitado | Na lateral | Lista e detalhe, com a divisa na dobra |
 
 Alvos de toque de 44 pontos. Sem dica ao passar o mouse: o que ela dizia vai para o detalhe da linha.

@@ -80,6 +80,7 @@ function painel() {
   if (!tela?.memory) return h('div', { class: 'centro', key: 'espera' }, h('div', { class: 'entrada' }, mudo ? parado() : [h('span', { class: 'gira' }), h('h1', null, 'Dando a primeira volta'), h('p', null, 'Lendo sessões, containers e apps do Mac.')]));
   return h('main', { key: 'painel', class: (aberta ? 'com-detalhe' : '') + (trava() ? ' velho' : '') },
     h('section', { class: 'painel lista', key: 'lista' }, mudo && parado(), alivio(), tela.sections.map(secao)),
+    h('div', { class: 'divisa', key: 'divisa', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': 'Divisa entre a lista e o detalhe' }),
     h('section', { class: 'painel detalhe', key: 'detalhe', 'aria-label': 'Detalhe' }, detalhe()));
 }
 
@@ -288,6 +289,36 @@ document.addEventListener('click', e => {
     if (faz === 'act' && cabeLado.matches) { tocada = true; if (aberta !== row) abre(row); }
     manda(faz, { row, question, entry, seen });
   }
+});
+
+/* Aberto em pé, a divisa vai para onde a pessoa arrastar e fica lá nas próximas vezes. */
+const DIVISA = 'ronda-divisa';
+const corta = parte => document.documentElement.style.setProperty('--corte', parte * 100 + '%');
+if (+localStorage.getItem(DIVISA)) corta(+localStorage.getItem(DIVISA));
+document.addEventListener('pointerdown', e => {
+  const divisa = e.target.closest('.divisa');
+  if (!divisa || !e.isPrimary) return;
+  const inteiro = divisa.parentElement, folga = e.clientY - divisa.offsetTop;
+  let parte = null;
+  const arrasta = m => {
+    parte = (m.clientY - folga) / inteiro.offsetHeight;
+    // Perto da dobra ela encaixa no meio.
+    if (Math.abs(parte - .5) < .015) parte = .5;
+    corta(parte);
+  };
+  divisa.setPointerCapture(e.pointerId);
+  divisa.classList.add('pega');
+  divisa.addEventListener('pointermove', arrasta);
+  divisa.addEventListener('lostpointercapture', () => {
+    divisa.removeEventListener('pointermove', arrasta);
+    divisa.classList.remove('pega');
+    // Fechar ou girar o aparelho no meio do arrasto esconde a divisa: não há posição para guardar.
+    if (parte === null || !divisa.offsetParent) return;
+    // Guarda onde ela parou de fato, já dentro dos limites.
+    if (parte !== .5) parte = divisa.offsetTop / inteiro.offsetHeight;
+    corta(parte);
+    localStorage.setItem(DIVISA, parte);
+  }, { once: true });
 });
 addEventListener('popstate', () => { if (!cabeLado.matches) { aberta = null; tocada = false; pinta(); } });
 cabeLado.addEventListener('change', () => {

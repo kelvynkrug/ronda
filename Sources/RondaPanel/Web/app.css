@@ -17,11 +17,14 @@ svg { display: block; }
 .mudo { color: var(--mudo); } .menta { color: var(--menta); } .ambar { color: var(--ambar); } .coral { color: var(--coral); }
 h1 { font-size: 22px; font-weight: 650; letter-spacing: -.01em; line-height: 1.2; }
 
+/* Aberto pela Tela de Início, o iOS desconta a barra de status dos 100% e sobra uma faixa vazia embaixo. */
+@media (display-mode: standalone) { html, body { height: 100vh; } }
+
 /* Uma coluna com ele fechado; lista e detalhe quando há espaço. A divisa cai na dobra. */
 main { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); }
 .painel { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: var(--cima) var(--dir) var(--baixo) var(--esq); scrollbar-width: none; }
 .painel::-webkit-scrollbar { display: none; }
-.detalhe { display: none; }
+.detalhe, .divisa { display: none; }
 .com-detalhe .lista { display: none; }
 .com-detalhe .detalhe { display: block; }
 @media (min-width: 560px) and (min-height: 480px) {
@@ -35,8 +38,16 @@ main { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); }
   .detalhe { border-left: 1px solid var(--linha); }
 }
 @media (min-width: 560px) and (min-height: 480px) and (orientation: portrait) {
-  main { grid-template-rows: 50% 50%; }
-  .detalhe { border-top: 1px solid var(--linha); padding-top: 18px; }
+  /* A pessoa arrasta a divisa. O número de cima e o botão de baixo nunca somem. */
+  main { grid-template-rows: clamp(var(--cima) + 90px, var(--corte, 50%), 100% - var(--baixo) - var(--resto, 150px)) 28px minmax(0, 1fr); }
+  /* Com pergunta aberta o detalhe cresce o bastante para mostrar os botões dela. */
+  main:has(.detalhe .pergunta) { --resto: 250px; }
+  .lista { padding-bottom: 18px; }
+  .detalhe { padding-top: 2px; }
+  .divisa { display: grid; place-items: center; position: relative; z-index: 3; border-top: 1px solid var(--linha); touch-action: none; cursor: row-resize; }
+  .divisa::before { content: ""; width: 40px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.28); transition: width .15s, background .15s; }
+  .divisa::after { content: ""; position: absolute; inset: -9px 0 -8px; }
+  .divisa.pega::before { width: 64px; background: var(--texto); }
 }
 
 .b { min-height: 44px; min-width: 44px; padding: 0 17px; border-radius: 22px; background: var(--elevado); font-weight: 600; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; transition: transform .12s, opacity .2s; }

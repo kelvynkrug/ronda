@@ -8,6 +8,10 @@ enum ActionTarget: Sendable, Equatable {
     case app(MachineApp)
     case restartDocker(MachineApp)
     case background(BackgroundItem)
+    /// Um processo de dentro de uma linha.
+    case process(ProcessItem)
+    case container(DockerContainer, DockerStack)
+    case tab(BrowserTab, browser: Int32)
     /// Apagar só a pasta de uma worktree cujo trabalho está em commit na própria branch, mesmo fora da main.
     case folder(Worktree)
     /// Descartar os arquivos soltos, como estavam na folha.
@@ -24,12 +28,15 @@ struct Actions: Sendable {
     let worktrees: WorktreeActions
     var apps: AppActions
     var background: BackgroundActions
+    var processes = ProcessActions()
+    var tabs: BrowserTabs
 
     init(shell: Shell = Shell(), history: History, worktrees: WorktreeActions? = nil, pullRequests: PullRequests? = nil) {
         self.history = history
         stacks = StackActions(shell: shell)
         apps = AppActions(shell: shell)
         background = BackgroundActions(shell: shell)
+        tabs = BrowserTabs(shell: shell)
         sessions = SessionActions(shell: shell, scripts: history.directory.appendingPathComponent("retomar"))
         self.worktrees = worktrees ?? WorktreeActions(shell: shell, registries: history.directory.appendingPathComponent("worktrees"), pullRequests: pullRequests)
     }
@@ -114,6 +121,25 @@ struct Actions: Sendable {
                 // Só depois de desligar: antes disso não há o que ligar de novo.
                 if undo != .none { try await save(undo) }
             }
+        case .process(let shown):
+            let current = try processes.check(shown, accepted: accepted)
+            await progress("Pedindo para sair")
+            return try await record(HistoryEntry(title: current.name, detail: "Processo encerrado · liberou até \(Format.size(current.memoryBytes))", undo: .none)) { _ in
+                try await processes.end(current)
+            }
+        case .container(let shown, let stack):
+            let current = try await stacks.check(shown, in: stack, accepted: accepted)
+            await progress("Parando")
+            let detail = "Container parado" + (shown.memoryBytes.map { " · liberou até \(Format.size($0))" } ?? "")
+            return try await record(HistoryEntry(title: current.name, detail: detail, undo: current.isTemporary ? .none : .startStack(containers: [current.id]))) { _ in
+                try await stacks.stop([current.id]) { _ in }
+            }
+        case .tab(let shown, let browser):
+            await progress("Fechando")
+            // O título fica fora do disco.
+            return try await record(HistoryEntry(title: "Aba do navegador", detail: "Aba fechada · ⇧⌘T no navegador abre de novo", undo: .none)) { _ in
+                try await tabs.close(shown, in: browser)
+            }
         }
     }
 
@@ -145,7 +171,7 @@ struct Actions: Sendable {
 
     private func reverse(_ undo: Undo) async throws -> String {
         switch undo {
-        case .startStack(let containers): try await stacks.start(containers); return "Stack no ar de novo"
+        case .startStack(let containers): try await stacks.start(containers); return "No ar de novo"
         case .resumeSession(let ticket): try await sessions.resume(ticket); return "Conversa aberta de novo"
         case .restoreWorktree(let trashed): try await worktrees.restore(trashed); return "Worktree restaurada"
         case .restoreFiles(let item): try await worktrees.putBack(item); return Format.count(item.count, "arquivo", "arquivos") + " de volta"
@@ -209,6 +235,8 @@ extension Snapshot {
         if row.id == Board.dockerMemoryId { return dockerApp.map(ActionTarget.restartDocker) }
         if let app = apps.first(where: { Board.rowId($0) == row.id }) { return .app(app) }
         if let item = background.items.first(where: { Board.rowId($0) == row.id }) { return .background(item) }
+        if let item = process(row.id) { return .process(item) }
+        if let found = container(row.id) { return .container(found.container, found.stack) }
         for project in projects {
             if let stack = project.stacks.first(where: { Board.rowId($0) == row.id }) { return .stack(stack) }
             if let session = project.sessions.first(where: { Board.rowId($0) == row.id }) { return .session(session) }

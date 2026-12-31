@@ -34,7 +34,7 @@ Portas em escuta, modelo local do `llama-server`, notificações, perfis, releas
 
 ## Ideias da análise de produto
 
-Aprovadas para a v1 em 29/12/2026: fechar tarefa, hibernar sessão e órfãos (só listagem). Estão detalhadas nas seções abaixo.
+Aprovadas para a v1 em 29/12/2026: fechar tarefa, hibernar sessão e órfãos (na v1, só listagem). Estão detalhadas nas seções abaixo.
 
 Ficam para a v2:
 
@@ -85,8 +85,8 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - Para o Claude, o arquivo `sessions/<pid>.json` dentro da pasta de configuração traz ID da sessão, cwd, nome, tipo (`interactive` ou `bg`), estado (`idle`, `busy`, `shell`, `waiting`) e momento da última atualização. O formato não é contrato público: todos os campos são lidos como opcionais, e processo sem arquivo aparece como sessão sem detalhes (hoje são 13 arquivos para 14 processos). As chamadas `claude -p` do próprio Ronda ficam fora da lista. Verificado em 29/12/2026. Há uma pasta de configuração por conta (`CLAUDE_CONFIG_DIR`), e o app lê todas as que estiverem configuradas.
 - MCPs e filhos entram no peso da sessão que os abriu. O mesmo comando aberto por várias sessões aparece como duplicado.
 - Ociosidade: pelo estado e pela última atualização do arquivo da sessão. Para processos sem esse arquivo, sem consumo de CPU entre amostras.
-- Para o Codex, o estado vem da conversa que o processo mantém aberta em `~/.codex/sessions`: o último evento diz se o turno começou, terminou ou foi interrompido. Só o tipo do evento, o horário, o id e o nome são lidos. Esperando uma aprovação, ele aparece como ativo.
-- Órfão: processo do usuário com mais de 24 h, fora de qualquer sessão, que seja interpretador ou servidor conhecido (`node`, `python`, `bun`, `mysqld`, `llama-server`) ou tenha cwd dentro de um projeto. A v1 só lista, com "Manter" para silenciar e "Listar" para voltar atrás. Encerrar órfão fica para depois.
+- Para o Codex, o estado vem da conversa que o processo mantém aberta em `~/.codex/sessions`: o último evento diz se o turno começou, terminou ou foi interrompido. A cada leitura da lista, só o tipo do evento, o horário, o id e o nome são lidos. Esperando uma aprovação, ele aparece como ativo.
+- Órfão: processo do usuário com mais de 24 h, fora de qualquer sessão, que seja interpretador ou servidor conhecido (`node`, `python`, `bun`, `mysqld`, `llama-server`) ou tenha cwd dentro de um projeto. "Manter" silencia e "Listar" volta atrás. A v1 só listava; desde 30/12/2026 a linha abre e dá para encerrar o programa inteiro ou um processo dele, com pergunta.
 
 ### Máquina e apps
 
@@ -97,6 +97,16 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - O que pertence a sessão ou órfão não entra no peso do app. App fora do Dock só aparece a partir de 100 MB. O que não tem app vai para a linha "Segundo plano".
 - "Segundo plano" abre em programas e simuladores ligados, cada um com a ação dele. O mesmo programa rodando em duas pastas vira dois itens, com o nome da pasta na linha e na pergunta. Ficam fora da conta, só citados no rodapé: processos do macOS, extensões que ele reabre sozinho, terminais e o que está aberto neles, o que um app ou uma sessão abriu, e tudo o que sustenta um terminal, uma sessão ou um app. O `login` de cada terminal é do sistema e não aparece na leitura, então a subida até quem o abriu passa por ele. Sem isso, o programa que segura todos os terminais do Orca parecia vazio.
 - A máquina virtual do Docker segura memória além dos containers (medido em 30/12/2026: 15 GB reservados para 6 GB em uso). A diferença ganha linha própria, que abre em: cada stack, a memória guardada, com "Reiniciar", e o Docker inteiro, com "Encerrar".
+
+### Dentro de cada linha
+
+- Clicar numa linha mostra os processos dela, um a um. A classificação lê os argumentos na memória e guarda só o que o processo é: eles podem ter senha e não chegam à tela, ao JSON nem à IA. Programa que já não está no disco aparece só com o nome e não pode ser encerrado, porque o caminho dele vem de um texto que ele mesmo escreveu.
+- Navegador: página, extensão, vídeo, rede e outras peças. O sistema não diz qual processo é de qual aba. Navegador aberto sem janela por outro programa, em geral um teste automático, conta inteiro numa linha própria, no topo.
+- Sessão: o agente com as peças dele, as ferramentas (MCPs) e os comandos que ele deixou rodando.
+- Simulador ligado: os apps que você abriu nele. Os processos do próprio iOS ficam de fora.
+- Só dá para encerrar página de navegador, navegador sem janela, ferramenta ou comando de sessão, programa aberto por um app, app de simulador, órfão e filho de programa. Janela de app que não é navegador fica de fora, porque ficaria em branco. Também fica de fora tudo o que sustenta uma sessão, um terminal aberto ou a própria Ronda, e o programa que carrega um agente sem ser sessão, como o Codex que o chat do Orca mantém aberto.
+- Do que se tratava a sessão: assunto, último pedido, onde parou e branch, lidos do último 1 MB da conversa (8 MB se não bastar) só quando a linha está aberta. Medido em 30/12/2026: assunto e último pedido ficam nos últimos 31 KB, mesmo em arquivo de 1,5 GB. Mensagens internas, de ajudantes e de aviso ficam de fora.
+- Abas do navegador (Chrome, Brave, Edge, Vivaldi e Chromium): título e site, pelo AppleScript, falando com o processo pelo número dele, para não pegar um navegador de teste. O macOS pede a permissão uma vez, só depois do clique em "Ver abas". O app não tem assinatura de desenvolvedor, então pode pedir de novo ao reinstalar. Abas anônimas são só contadas.
 
 ### Docker
 
@@ -160,6 +170,9 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 | Reiniciar o Docker | `docker desktop restart` e, em seguida, `docker start` nos containers que estavam no ar | Sempre pergunta. Confere se o comando fala com o Docker deste Mac, e se os containers ficaram no ar. Os temporários são apagados. Espera outra ação em curso no Docker. Parando no meio, o histórico permite subir os containers |
 | Encerrar programa em segundo plano | Pedido de saída quando é um app, TERM nos outros | Sempre pergunta, com o número de processos. Nunca força. Avisa se o macOS o abrir de novo |
 | Desligar simulador | `simctl shutdown` | Sempre pergunta. Desfazer liga de novo |
+| Encerrar um processo de dentro de uma linha | TERM nele e nos que ele abriu | Sempre pergunta, dizendo o que para de funcionar. Antes de agir relê tudo, com o mesmo início, caminho e classificação, e recusa se ele passou a sustentar uma sessão ou um terminal. Espera a ação da linha de fora terminar. Nunca força. Sem desfazer |
+| Parar um container | `docker stop` só nele | Pergunta quando a stack tem outros containers ou quando ele é temporário. Desfazer sobe o mesmo container |
+| Fechar aba | Pelo AppleScript, na aba escolhida | Sem pergunta, porque ⇧⌘T no navegador reabre. Confere se a aba ainda está no mesmo site e se ela fechou mesmo. No histórico entra só "Aba do navegador" |
 | Liberar o que está parado | Sessões sem uso há mais de 24 h, stacks no ar há mais de 24 h em projeto sem nenhuma sessão ativa nesse tempo e sem CPU relevante, e worktrees já na main ou vazias há mais de 24 h, de todos os projetos | Mostra a lista antes, e o usuário desmarca o que quiser. O que voltou a ser usado sai da lista antes de rodar. O que tem risco fica de fora, com o motivo |
 | Encerrar projeto | As três primeiras para o projeto | Também mostra a lista e deixa desmarcar. Pula worktrees vivas, com trabalho sem commit e de estado desconhecido, e lista o que pulou |
 
@@ -199,6 +212,7 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 
 - Vai: nome de projeto, sessão, branch, stack e app, com peso, CPU, estado em texto, se está em uso, se sai sem perda e a ação que o app oferece. Também os mostradores, os MCPs repetidos e os órfãos, só com nome e peso.
 - Não vai: caminho de projeto, linha de comando, variável de ambiente, pid, conta, id de conversa e nome de arquivo. Dos arquivos fora do git vai só a contagem. Os itens levam ids opacos, que só valem naquela conversa.
+- Também não vai nada do que aparece ao abrir uma linha: processos de dentro, trechos da conversa, títulos e sites das abas. Trechos e abas existem só na tela, enquanto a linha está aberta: não entram no retrato, no JSON do `ronda-cli` nem no histórico.
 - O nome de uma sessão é o título da conversa, e pode dizer sobre o que ela é. A tela avisa, antes da primeira pergunta, o que vai e para onde.
 
 ### Conversa
@@ -245,12 +259,13 @@ Não há opção de stash, que só esconderia o lixo.
 - "Tarefa concluída" aparece em qualquer agrupamento. "Encerrar projeto" só na vista por projeto.
 - Lista: agrupada por projeto, provider (Claude, Codex, Grok, Docker, worktrees e máquina), tipo, ou sem grupo, e ordenada por memória, CPU, disco ou tempo parado. A escolha fica guardada. Por projeto, a máquina vem por último, porque o que dá para encerrar está nos projetos. Dela aparecem os 5 maiores. Nos outros agrupamentos aparecem os 8 maiores, ou 40 sem grupo, e o resto recolhe.
 - Todo grupo abre e fecha pelo título, e a escolha fica guardada. Recolhido, mostra o peso, a presença das sessões e, por extenso, o que há nele: "3 para olhar" em âmbar, ou "2 podem sair" em menta.
-- Cada linha tem ícone do tipo, título, estado, uma ação e o valor da medida escolhida com barra proporcional. A linha que soma outras coisas abre para mostrar cada uma, com a ação dela.
+- Cada linha tem ícone do tipo, título, estado, uma ação e o valor da medida escolhida com barra proporcional. A que tem algo dentro mostra uma seta ao lado do título, e clicar em qualquer ponto dela abre, inclusive nos cartões da conversa com a IA. Clicar numa worktree abre a folha.
+- Aberta, a linha mostra primeiro o que dá para encerrar. As peças que só se explicam ficam juntas numa linha recolhida ("mais 14 que fazem parte dele"), para não virar uma parede de "Ver".
 - Bolinha é presença, para saber se dá para fechar: menta com halo, há algo rodando agora; âmbar, aberta e sem nada rodando; anel cinza, sem uso há mais de 24 h. Vale para sessões, stacks e worktrees em uso. Sem como saber, não há bolinha.
 - Símbolo é veredito: visto em menta, pode sair; exclamação em âmbar, pede uma olhada.
 - Cor quer dizer estado, e só isso. No que não é bolinha, menta pode sair, âmbar pede uma olhada, coral falhou. Ícones, barras e títulos são neutros. A menta aparece também na marca e no que é da IA (faísca e campo de pergunta).
 - Toda linha tem botão. Onde não há o que encerrar com segurança, ele explica ("Ver") ou mostra a pasta no Finder ("Abrir"). Esses dois nunca são sugeridos pela IA.
-- "MCPs repetidos" fica recolhido e só informa: cada sessão abre a própria cópia, e encerrar uma tiraria a ferramenta da sessão que a usa.
+- "MCPs repetidos" fica recolhido. Cada um abre nas cópias, com o nome da sessão que usa cada uma. Encerrar pergunta antes, porque a sessão pode ficar sem a ferramenta.
 - Hierarquia de ação: só a ação recomendada (item comprovadamente seguro de encerrar) ganha botão destacado. As demais ficam em cinza. Item sem pendência fica recolhido numa linha por projeto ("1 sessão e 2 worktrees sem pendência") e, aberto, aparece esmaecido. Projeto só com itens assim ocupa uma linha. Com o popover aberto as linhas não trocam de lugar; a ordem por peso é refeita ao abrir.
 - Pergunta, andamento e retorno aparecem na própria linha, nunca em alerta. A linha vira confirmação com o que foi liberado e um link para desfazer (subir a stack de novo, retomar a sessão, restaurar a worktree), e some depois de alguns segundos. O histórico, no topo (⌘Y), mantém o desfazer.
 - Folha da worktree: caminho de volta, branch, projeto e estado; total de arquivos com uma barra do que só existe ali, do que se repete, do que já está na main e do que foi apagado; commits fora da main; arquivos separados em alterados, novos e apagados, dobrados por pasta quando são muitos. As ações ficam numa linha só, sempre à vista: "Levar para a main com IA" como principal e, como ícones com dica, terminal, Finder e descartar.

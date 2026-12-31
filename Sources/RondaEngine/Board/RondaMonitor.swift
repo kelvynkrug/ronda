@@ -16,6 +16,8 @@ public final class RondaMonitor {
     }
     /// Pastas de configuração das contas do Claude.
     @ObservationIgnored var accountFolders: @MainActor () -> [String] = { SessionCollector.defaultConfigDirs() }
+    /// Lê do que se tratava uma sessão.
+    @ObservationIgnored var readConversation: @Sendable (AgentSession) -> SessionStory? = { SessionStory.read($0) }
     /// Worktree aberta na folha.
     public private(set) var review: Review?
     @ObservationIgnored private var reading: Task<Void, Never>?
@@ -30,6 +32,36 @@ public final class RondaMonitor {
     public private(set) var trends: [Meter.Kind: [Reading]] = [:]
     /// Agrupamento e ordem da lista. A escolha fica guardada.
     public private(set) var arrangement: Arrangement
+
+    /// Linhas abertas. Vale enquanto o popover está na tela: o id leva o pid, que não serve para guardar.
+    private var opened: Set<String> = []
+    /// Do que se tratava cada sessão aberta e as abas de cada navegador aberto. Só para a tela.
+    public private(set) var stories: [String: Story] = [:]
+    public private(set) var tabs: [String: Tabs] = [:]
+
+    public struct Story: Sendable, Equatable {
+        /// `nil` quando não há conversa que a Ronda saiba ler.
+        public var story: SessionStory?
+        public var folder: String?
+        public var isReading = true
+        fileprivate var lastActivity: Date?
+        fileprivate var isBusy = true
+    }
+
+    public struct Tabs: Sendable, Equatable {
+        public enum State: Sendable, Equatable {
+            /// O macOS ainda vai pedir a permissão.
+            case locked
+            case reading
+            case ready(BrowserListing)
+            case failed(String)
+        }
+        public var browser: String
+        public var state: State
+        fileprivate var pid: Int32
+        fileprivate var readAt = Date.distantPast
+        fileprivate var isBusy = false
+    }
 
     public struct Reading: Sendable, Equatable { public var at: Date; public var percent: Double }
 
@@ -48,7 +80,7 @@ public final class RondaMonitor {
 
     @ObservationIgnored private let builder: SnapshotBuilder
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let actions: Actions
+    @ObservationIgnored private var actions: Actions
     /// O item e a pergunta que estão na tela. A confirmação vale para eles, e não para o que o item virou depois.
     @ObservationIgnored private var questions: [String: (target: ActionTarget, text: String)] = [:]
     /// Lotes em confirmação, em andamento ou recém-terminados. A tela os recebe pelo quadro.
@@ -113,6 +145,7 @@ public final class RondaMonitor {
     public func setOpen(_ open: Bool) {
         guard open != isOpen else { return }
         isOpen = open
+        if !open { (opened, stories, tabs) = ([], [:], [:]) }
         if !open { (questions.keys + batches.values.filter { $0.phase == .confirming }.map(\.id)).forEach(dismiss) }
         // Ao abrir, a ordem volta a ser por peso; depois disso as linhas ficam no lugar.
         if open { redraw(keepingOrder: !(activities.isEmpty && batches.isEmpty)) }
@@ -159,6 +192,7 @@ public final class RondaMonitor {
         snapshot = fresh
         redraw(keepingOrder: !wasBlind)
         followReview()
+        followOpened()
         for gauge in board?.gauges ?? [] {
             guard let percent = gauge.percent else { continue }
             trends[gauge.kind] = (trends[gauge.kind] ?? []).filter { fresh.generatedAt.timeIntervalSince($0.at) < Self.trendWindow } + [Reading(at: fresh.generatedAt, percent: percent)]
@@ -177,7 +211,7 @@ public final class RondaMonitor {
 
     private func redraw(keepingOrder: Bool = true) {
         guard let snapshot else { return }
-        board = Board(snapshot, arrangement: arrangement, keeping: kept, holding: Set(activities.keys), batches: batches, previous: keepingOrder ? board : nil)
+        board = Board(snapshot, arrangement: arrangement, keeping: kept, holding: Set(activities.keys), batches: batches, open: opened, previous: keepingOrder ? board : nil)
     }
 
     // MARK: ações
@@ -216,7 +250,119 @@ public final class RondaMonitor {
     public func row(_ id: String) -> Board.Row? {
         // O quadro muda junto com o retrato, e é ele que avisa a tela.
         guard board != nil, let snapshot else { return nil }
-        return Board.catalog(snapshot).first { $0.row.id == id }?.row
+        if let item = snapshot.process(id) { return Board.row(item, snapshot.generatedAt) }
+        if let found = snapshot.container(id) { return Board.row(found.container, in: found.stack, snapshot.generatedAt, snapshot.load.cores) }
+        guard var row = Board.catalog(snapshot).first(where: { $0.row.id == id }).map({ Board.opened($0.row, snapshot, opened) }) else { return nil }
+        // Os itens de dentro vêm da lista, que os mantém no lugar e segura o que tem retorno na tela.
+        if let shown = board?.groups.lazy.flatMap({ $0.rows + $0.quiet }).first(where: { $0.id == id }) { row.parts = shown.parts }
+        return row
+    }
+
+    // MARK: linhas abertas
+
+    /// O Docker e o segundo plano são sempre os mesmos, então a escolha deles fica guardada.
+    private static func isLasting(_ row: Board.Row) -> Bool { row.kind == .background }
+
+    public func isOpen(_ row: Board.Row) -> Bool { Self.isLasting(row) ? isExpanded(row.id, default: false) : opened.contains(row.id) }
+
+    /// Clique na linha: abre ou fecha o que há dentro. A worktree abre a folha dela.
+    public func toggle(_ row: Board.Row) {
+        if row.kind == .worktree { return review(row.id) }
+        guard row.opens else { return }
+        if Self.isLasting(row) { return setExpanded(row.id, !isOpen(row)) }
+        if opened.remove(row.id) != nil { (stories[row.id], tabs[row.id]) = (nil, nil) } else { opened.insert(row.id) }
+        redraw()
+        followOpened()
+    }
+
+    private func followOpened() {
+        guard let snapshot, !opened.isEmpty else { return }
+        for session in snapshot.projects.flatMap(\.sessions) where opened.contains(Board.rowId(session)) { readStory(session) }
+        for app in snapshot.apps where opened.contains(Board.rowId(app)) && app.bundleId.map(BrowserTabs.supported.contains) == true { readTabs(app) }
+    }
+
+    /// Só relê quando a conversa andou.
+    private func readStory(_ session: AgentSession) {
+        let id = Board.rowId(session), known = stories[id]
+        guard known == nil || (known?.isBusy == false && known?.lastActivity != session.lastActivity) else { return }
+        stories[id] = Story(story: known?.story, folder: session.cwd ?? session.projectDirectory, isReading: known == nil, lastActivity: session.lastActivity)
+        let read = readConversation
+        Task {
+            let story = await Task.detached(priority: .userInitiated) { read(session) }.value
+            guard opened.contains(id) else { return }
+            stories[id]?.story = story
+            stories[id]?.isReading = false
+            stories[id]?.isBusy = false
+        }
+    }
+
+    public func revealFolder(of row: Board.Row) {
+        guard let folder = stories[row.id]?.folder else { return }
+        if !reveal(folder) { finish(.failed("a pasta não existe mais"), on: row.id) }
+    }
+
+    private static let tabsInterval: TimeInterval = 4
+
+    private func readTabs(_ app: MachineApp) {
+        let id = Board.rowId(app), known = tabs[id]
+        guard known?.isBusy != true, Date().timeIntervalSince(known?.readAt ?? .distantPast) >= Self.tabsInterval else { return }
+        // Sem a permissão, quem decide pedir é o usuário, no botão.
+        if known?.state == .locked { return }
+        tabs[id] = known ?? Tabs(browser: app.name, state: .reading, pid: app.pid)
+        let permission = actions.tabs.permission
+        loadTabs(id) { await Task.detached { permission(app.pid) }.value }
+    }
+
+    /// O macOS mostra o pedido dele, uma vez.
+    public func unlockTabs(_ id: String) {
+        guard tabs[id]?.isBusy == false else { return }
+        tabs[id]?.state = .reading
+        loadTabs(id) { .granted }
+    }
+
+    private func loadTabs(_ id: String, _ permission: @escaping @Sendable () async -> BrowserTabs.Permission) {
+        guard let pid = tabs[id]?.pid else { return }
+        tabs[id]?.isBusy = true
+        Task {
+            let state: Tabs.State
+            switch await permission() {
+            case .unasked: state = .locked
+            case .denied: state = .failed(BrowserTabs.deniedText)
+            case .granted: do { state = .ready(try await actions.tabs.list(pid)) } catch { state = .failed((error as? ActionError)?.message ?? error.localizedDescription) }
+            }
+            guard var current = tabs[id] else { return }
+            if case .ready(var fresh) = state, case .ready(let old) = current.state {
+                // A aba recém-fechada fica até o retorno sair da tela.
+                let present = Set(fresh.tabs.map(\.id))
+                for (index, tab) in old.tabs.enumerated() where !present.contains(tab.id) && activities[Self.tabRow(tab, id)] != nil { fresh.tabs.insert(tab, at: min(index, fresh.tabs.count)) }
+                current.state = .ready(fresh)
+            } else { current.state = state }
+            (current.isBusy, current.readAt) = (false, Date())
+            tabs[id] = current
+        }
+    }
+
+    #if DEBUG
+    /// Abas de mentira, para as capturas nunca mostrarem as do usuário.
+    public func useSampleTabs(_ script: String) { useSampleTabs(script) { _ in .granted } }
+
+    func useSampleTabs(_ script: String, permission: @escaping @Sendable (Int32) -> BrowserTabs.Permission) {
+        actions.tabs.osascript = script
+        actions.tabs.permission = permission
+    }
+
+    /// Conversa de mentira, pelo mesmo motivo.
+    public func useSampleStory(subject: String, request: String, reply: String, branch: String) {
+        readConversation = { _ in SessionStory(subject: subject, request: request, reply: reply, branch: branch) }
+    }
+    #endif
+
+    public static func tabRow(_ tab: BrowserTab, _ app: String) -> String { "aba|\(app)|\(tab.id)" }
+
+    /// Sem pergunta: o navegador reabre a aba, e a própria página avisa quando há algo por salvar.
+    public func close(_ tab: BrowserTab, in id: String) {
+        guard let pid = tabs[id]?.pid else { return }
+        perform(.tab(tab, browser: pid), accepted: nil, on: Self.tabRow(tab, id))
     }
 
     public func batch(_ id: String) -> Batch? { board?.batch(id) }
@@ -402,14 +548,24 @@ public final class RondaMonitor {
     }
 
     /// O item já está numa ação própria ou num lote em andamento.
-    private func isBusy(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) || clashesWithDocker(id) }
+    private func isBusy(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) || clashesWithDocker(id) || clashesWithOwner(id) }
+
+    /// A linha de fora e os itens de dentro dela não podem ser encerrados ao mesmo tempo.
+    private func clashesWithOwner(_ id: String) -> Bool {
+        func isMoving(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) }
+        if let item = snapshot?.process(id) { return isMoving(item.owner) }
+        if let found = snapshot?.container(id) { return isMoving(Board.rowId(found.stack)) }
+        if snapshot?.inside[id]?.contains(where: { isMoving($0.id) }) == true { return true }
+        guard let stack = snapshot?.projects.lazy.flatMap(\.stacks).first(where: { Board.rowId($0) == id }) else { return false }
+        return stack.containers.contains { isMoving(Board.rowId($0)) }
+    }
 
     private var isDockerBusy: Bool { [Board.dockerId, Board.dockerMemoryId].contains { activities[$0]?.isBusy == true } }
 
     /// Reiniciar o Docker sobe o que estava no ar no começo. Uma stack parada no meio disso voltaria, então um espera o outro.
     private func clashesWithDocker(_ id: String) -> Bool {
         let whole = [Board.dockerId, Board.dockerMemoryId]
-        func isStack(_ id: String) -> Bool { id.hasPrefix("stack|") }
+        func isStack(_ id: String) -> Bool { id.hasPrefix("stack|") || id.hasPrefix("container|") }
         // Sem o Docker respondendo não há como ver se uma stack usa a pasta, e ela voltaria com a pasta na Lixeira.
         if id.hasPrefix("worktree|") { return isDockerBusy }
         guard whole.contains(id) || isStack(id) else { return false }
@@ -447,6 +603,7 @@ public final class RondaMonitor {
         guard !isInRunningBatch(id) else { return finish(.failed("já está em andamento"), on: id) }
         var isTrashingFolder: Bool { if case .folder = target { true } else { false } }
         guard !clashesWithDocker(id), !(isTrashingFolder && isDockerBusy) else { return finish(.failed("há outra ação em curso no Docker, espere ela terminar"), on: id) }
+        guard !clashesWithOwner(id) else { return finish(.failed("há outra ação em curso nele, espere ela terminar"), on: id) }
         show(.running("Conferindo"), on: id)
         Task {
             do {
@@ -455,11 +612,15 @@ public final class RondaMonitor {
                 finish(.done(entry.detail, undo: entry.undo == .none ? nil : entry), on: id)
                 // Reiniciar não deixa o que desfazer, mas troca tudo o que se sabia dos containers.
                 if case .restartDocker = target { await readDocker() }
+                // Sem desfazer, nada mais avisa que o container parou.
+                if case .container = target, entry.undo == .none { await readDocker() }
+                if case .tab = target { return await readHistory() }
                 await reload(entry.undo)
             } catch let error as ActionError where error.needsConfirmation {
                 ask(error.message, target, on: id)
             } catch {
                 finish(Self.failure(error), on: id)
+                if case .tab = target { return await readHistory() }
                 await reload(nil)
             }
         }

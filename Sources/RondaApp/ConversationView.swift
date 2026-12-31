@@ -169,6 +169,7 @@ private struct SuggestionCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let row = monitor.row(suggestion.id) {
                     ActionRow(monitor: monitor, row: row, value: row.value(row.isDisk ? .disk : .memory), share: nil)
+                    if row.opens, monitor.isOpen(row) { RowParts(monitor: monitor, board: nil, row: row) }
                     if monitor.activities[row.id] == nil, isFresh, !suggestion.reason.isEmpty, row.action?.title.lowercased() == suggestion.action { reason }
                 } else if let activity = monitor.activities[suggestion.id], !activity.isQuestion {
                     ActivityRow(

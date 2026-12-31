@@ -26,7 +26,7 @@ struct Inquiry: Sendable {
     Item com "inUse" está em uso agora: não o chame de parado e só o aponte se o usuário pedir por ele ou perguntar o que mais pesa, avisando que está em uso. \
     Quando o pedido for liberar tudo o que está parado e houver o lote pronto, aponte só o lote, sem repetir os itens dele.
     Numa sessão, "fechar" encerra, libera a memória e guarda a conversa para retomar depois; "encerrar" não tem retomada pela Ronda. "fechar tarefa" fecha as sessões, para as stacks e apaga a worktree. Stack parada sobe de novo sem perder dados. Worktree apagada vai para a Lixeira e a branch continua. \
-    "repeatedServers" e "orphans" são só informação: o app não os encerra. Se não souber, diga que não sabe.
+    "repeatedServers" e "orphans" não têm cartão, então não os aponte: o usuário os encerra na lista, clicando na linha deles. Se não souber, diga que não sabe.
     Em "reason", diga em até 12 palavras o que ajuda a decidir. O cartão já mostra nome, peso, estado e tempo parado: não repita nada disso. Sem algo novo a dizer, mande "reason" vazio.
     """
 

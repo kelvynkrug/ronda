@@ -150,7 +150,7 @@ public enum SessionCollector {
             guard pids.count > 1, let first = group.first else { return nil }
             return RepeatedCommand(
                 name: displayName(of: first.process), copies: group.count,
-                memoryBytes: group.reduce(0) { $0 + $1.bytes }, sessionPids: pids.sorted()
+                memoryBytes: group.reduce(0) { $0 + $1.bytes }, sessionPids: pids.sorted(), pids: Set(group.map(\.process.pid))
             )
         }
         return Result(
@@ -186,7 +186,7 @@ public enum SessionCollector {
         return ["app-server", "mcp-server", "mcp"].contains(rest.first)
     }
 
-    private static func agentCommand(of process: ProcessSample) -> (AgentSession.Agent, [String])? {
+    static func agentCommand(of process: ProcessSample) -> (AgentSession.Agent, [String])? {
         let words = process.words
         let name = process.invokedName, executable = (process.path as NSString).lastPathComponent
         if name == "claude" || process.path.contains("/claude/versions/") { return (.claude, Array(words.dropFirst())) }

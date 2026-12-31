@@ -78,7 +78,7 @@ private func project(_ name: String, sessions: [AgentSession] = [], stacks: [Doc
         let key = Board.keepKey(of: Board(snapshot([], orphans: [orphan(1, "/p/a")])).orphans[0])
         let board = Board(snapshot([], orphans: [orphan(99, "/p/a"), orphan(5, "/p/b")]), keeping: [key])
         #expect(board.orphans[0].detail == "no ar há 2 d · p/b")
-        #expect(board.kept.map(\.tone) == [.quiet] && board.orphans.map(\.id) == ["5|worker|/p/b|"])
+        #expect(board.kept.map(\.tone) == [.quiet] && board.orphans.map(\.id) == ["orfao|5|worker|/p/b|"])
     }
 
     /// Processos diferentes com o mesmo nome curto na mesma pasta: manter um não esconde o outro.

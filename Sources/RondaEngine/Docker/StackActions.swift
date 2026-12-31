@@ -14,6 +14,15 @@ struct StackActions: Sendable {
         return current.containers.sorted { ($0.startedAt ?? .distantPast, $0.name) < ($1.startedAt ?? .distantPast, $1.name) }
     }
 
+    /// Um container só. Os outros da stack seguem no ar.
+    func check(_ shown: DockerContainer, in stack: DockerStack, accepted: String?) async throws -> DockerContainer {
+        guard let inventory = await DockerCollector.inventory(shell: shell) else { throw ActionError("o Docker não respondeu") }
+        guard let now = inventory.stacks(usage: [:]).first(where: { $0.name == stack.name }), let current = now.containers.first(where: { $0.id == shown.id }) else { throw ActionError("o container já não está no ar") }
+        guard current.startedAt != nil else { throw ActionError("o Docker não deu os detalhes do container, tente de novo") }
+        if let warning = now.stoppingWarning(for: current), warning != accepted { throw ActionError(warning, needsConfirmation: true) }
+        return current
+    }
+
     /// Para sem remover nada. `progress` recebe quantos já pararam.
     func stop(_ containers: [String], progress: @escaping @Sendable (Int) async -> Void) async throws {
         var stopped = 0, failures: [String] = []
@@ -49,6 +58,13 @@ extension DockerStack {
     var stoppingRisk: String? {
         let lost = containers.filter(\.isTemporary).count
         return lost == 0 ? nil : Format.count(lost, "container temporário será apagado", "containers temporários serão apagados") + " ao parar"
+    }
+
+    func stoppingWarning(for container: DockerContainer) -> String? {
+        let risks = [
+            container.isTemporary ? "Ele é temporário e será apagado ao parar" : nil, containers.count > 1 ? "Os outros containers de \(name) podem depender dele" : nil,
+        ].compactMap(\.self)
+        return risks.isEmpty ? nil : risks.joined(separator: ". ") + ". Parar mesmo assim?"
     }
 
     var stoppingWarning: String? { stoppingRisk.map { $0 + ". Parar mesmo assim?" } }

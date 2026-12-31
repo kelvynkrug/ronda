@@ -14,6 +14,11 @@ import SwiftUI
         let preferences = FileManager.default.temporaryDirectory.appendingPathComponent("ronda-captura-\(getpid())").path
         let monitor = RondaMonitor(builder: SnapshotBuilder(isOffline: !showsWarnings), defaults: UserDefaults(suiteName: preferences)!)
         monitor.arrange(by: option("--agrupar").flatMap(Arrangement.Grouping.init), order: option("--ordenar").flatMap(Arrangement.Order.init))
+        monitor.useSampleTabs(sampleTabs())
+        monitor.useSampleStory(
+            subject: "Corrigir o login pelo celular", request: "o botão de entrar some quando o teclado abre, dá uma olhada?",
+            reply: "O botão agora sobe junto com o teclado. Falta conferir num aparelho com tela pequena.", branch: "fix/login-button"
+        )
         monitor.setOpen(true)
         Task {
             while !states, monitor.board == nil { try? await Task.sleep(for: .milliseconds(100)) }
@@ -21,6 +26,13 @@ import SwiftUI
             if CommandLine.arguments.contains("--recolhido") { for group in monitor.board?.groups ?? [] { monitor.setExpanded(group.id, false) } }
             // Abre as linhas feitas de outras, como a do Docker.
             if CommandLine.arguments.contains("--partes") { for id in ["docker|aberto", "segundo-plano"] { monitor.setExpanded(id, true) } }
+            // Abre uma linha como o clique faz. As abas são de mentira.
+            if let title = option("--abrir"), let row = (monitor.board.map { $0.groups.flatMap { $0.rows + $0.quiet } + $0.repeated + $0.orphans } ?? []).first(where: { $0.title == title || $0.id.hasPrefix(title) }) {
+                if let group = monitor.board?.groups.first(where: { ($0.rows + $0.quiet).contains { $0.id == row.id } }) { monitor.setExpanded(group.id, true) }
+                if row.kind == .repeated { monitor.setExpanded("repetidos", true) }
+                monitor.toggle(row)
+                try? await Task.sleep(for: .seconds(3))
+            }
             // Só abre a conferência: nada é executado.
             if CommandLine.arguments.contains("--liberar"), let sweep = monitor.board?.sweep { monitor.start(sweep) }
             // Pergunta de verdade à IA, com os dados desta máquina.
@@ -59,6 +71,15 @@ import SwiftUI
         app.run()
     }
 
+    private static func sampleTabs() -> String {
+        let titles = [("Painel de vendas", "app.exemplo.com"), ("Caixa de entrada (3)", "mail.exemplo.com"), ("Documentação do Swift", "docs.exemplo.org"), ("Pull request 42", "git.exemplo.com"), ("Agenda", "agenda.exemplo.com"), ("Playlist de foco", "musica.exemplo.com"), ("Receita de bolo", "receitas.exemplo.com"), ("Mapa", "mapas.exemplo.com"), ("Notícias", "jornal.exemplo.com")]
+        let tabs = titles.enumerated().map { #"{"id":"\#($0.offset)","title":"\#($0.element.0)","url":"https://\#($0.element.1)/"}"# }.joined(separator: ",")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ronda-abas-\(getpid())")
+        try? Data("#!/bin/sh\necho '{\"tabs\":[\(tabs)],\"hidden\":1}'\n".utf8).write(to: file)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        return file.path
+    }
+
     private static func option(_ name: String) -> String? {
         CommandLine.arguments.firstIndex(of: name).flatMap { $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1] : nil }
     }
@@ -77,7 +98,7 @@ private struct ActivitySamples: View {
             row(.confirming("Está esperando você. A conversa não pode ser retomada pela Ronda. Encerrar?"), "terminal", "Sessão Codex", "Encerrar")
             row(.running("Parando, 3 de 12"), "shippingbox", "padaria · 12 containers", "")
             row(.done("Stack parada · liberou até 4,0 GB", undo: entry), "shippingbox", "padaria · 12 containers", "")
-            row(.done("Stack no ar de novo", undo: nil), "shippingbox", "padaria · 12 containers", "")
+            row(.done("No ar de novo", undo: nil), "shippingbox", "padaria · 12 containers", "")
             row(.failed("a branch feat/x mudou depois. A pasta continua na Lixeira"), "arrow.triangle.branch", "feat/x", "")
         }
         .padding(8)

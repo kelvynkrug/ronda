@@ -102,9 +102,13 @@ struct PopoverView: View {
             monitor.setExpanded("repetidos", !isOpen)
         }
         if isOpen {
-            Text("Cada sessão abre a própria cópia, e o peso já está somado nela. Para liberar, feche sessões.")
+            Text("Cada sessão abre a própria cópia, e o peso já está somado nela. Para liberar, feche sessões ou clique numa linha para ver cada cópia.")
                 .font(.system(size: 11.5)).foregroundStyle(Theme.mudo).padding(.horizontal, 10).padding(.bottom, 6)
-            Card { ForEach(rows) { ItemRow(row: $0, value: $0.value(.memory), share: (Double($0.bytes ?? 0) / max(peak, 1)).squareRoot()) { EmptyView() } } }
+            Card {
+                ForEach(rows) { row in
+                    OpenableRow(monitor: monitor, row: row, share: (Double(row.bytes ?? 0) / max(peak, 1)).squareRoot()) { EmptyView() }
+                }
+            }
         }
     }
 

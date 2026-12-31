@@ -15,6 +15,22 @@ public struct Snapshot: Codable, Sendable, Equatable {
     /// O aplicativo do Docker, com o que para junto se ele for encerrado.
     var dockerApp: MachineApp?
     public var background = Background()
+    /// O que há dentro de cada linha, processo por processo. Fica fora do JSON.
+    var inside: [String: [ProcessItem]] = [:]
+
+    private enum CodingKeys: String, CodingKey {
+        case generatedAt, memory, projects, repeatedCommands, orphans, warnings, load, apps, docker, dockerApp, background
+    }
+
+    func process(_ id: String) -> ProcessItem? {
+        guard id.hasPrefix(ProcessItem.prefix) else { return nil }
+        return inside.values.lazy.flatMap(\.self).first { $0.id == id }
+    }
+
+    func container(_ id: String) -> (container: DockerContainer, stack: DockerStack)? {
+        for stack in projects.flatMap(\.stacks) { if let container = stack.containers.first(where: { Board.rowId($0) == id }) { return (container, stack) } }
+        return nil
+    }
 }
 
 public struct SystemMemory: Codable, Sendable, Equatable {
@@ -157,6 +173,10 @@ public struct RepeatedCommand: Codable, Sendable, Equatable {
     public var copies: Int
     public var memoryBytes: UInt64
     public var sessionPids: [Int32]
+    /// Cada cópia, pelo processo dela.
+    var pids: Set<Int32> = []
+
+    private enum CodingKeys: String, CodingKey { case name, copies, memoryBytes, sessionPids }
 }
 
 public struct Orphan: Codable, Sendable, Equatable {

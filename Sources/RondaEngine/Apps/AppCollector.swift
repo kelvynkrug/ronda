@@ -94,6 +94,8 @@ enum AppCollector {
         /// O aplicativo do Docker, para encerrar. `nil` no OrbStack, que tem outro jeito de sair.
         var dockerApp: MachineApp?
         var background = Background()
+        /// Processos de cada app, pelo caminho dele.
+        var members: [String: [Int32]] = [:]
     }
 
     /// Abaixo disto, o que não está no Dock entra na soma do segundo plano.
@@ -156,6 +158,7 @@ enum AppCollector {
             let title = app?.name ?? name(of: path), host = name(of: path)
             // Do macOS só entra o que o usuário abriu, como Notas ou Mail. O Siri e afins o sistema reabre sozinho.
             let canQuit = app.map { $0.pid == root.pid && $0.pid != own && ($0.isRegular || !path.hasPrefix("/System/")) } == true
+            result.members[path] = items.map(\.pid)
             result.apps.append(MachineApp(
                 pid: root.pid, name: title, path: path, bundleId: app?.bundleId, startedAt: root.startedAt, memoryBytes: weight.memoryBytes,
                 cpuPercent: weight.cpuPercent, processCount: weight.processCount, canQuit: canQuit, isAccessory: app?.isRegular != true,

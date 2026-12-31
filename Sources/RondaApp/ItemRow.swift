@@ -7,6 +7,9 @@ struct ItemRow<Accessory: View>: View {
     var value: String?
     /// Sem comparação não há barra.
     var share: Double? = 0
+    /// `nil` quando não há o que mostrar dentro.
+    var isOpen: Bool?
+    var open: (() -> Void)?
     @ViewBuilder var accessory: Accessory
     @State private var hovering = false
 
@@ -14,7 +17,13 @@ struct ItemRow<Accessory: View>: View {
         HStack(spacing: 10) {
             RowIcon(name: row.kind.icon)
             VStack(alignment: .leading, spacing: 1) {
-                Text(row.title).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
+                HStack(spacing: 5) {
+                    Text(row.title).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
+                    if let isOpen {
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.mudo)
+                            .rotationEffect(.degrees(isOpen ? 90 : 0)).accessibilityHidden(true)
+                    }
+                }
                 HStack(spacing: 6) {
                     RowMark(row: row)
                     Text(row.detail).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
@@ -29,9 +38,12 @@ struct ItemRow<Accessory: View>: View {
         .padding(.horizontal, 8)
         .frame(height: 44)
         .background(hovering ? Theme.cartao : .clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(.rect)
+        .onTapGesture { open?() }
         .onHover { hovering = $0 }
         .hint([row.title, row.detail, row.presence?.meaning, row.help].compactMap(\.self).joined(separator: "\n"))
         .accessibilityElement(children: .contain)
+        .accessibilityActions { if let open { Button(isOpen == true ? "Recolher" : "Abrir detalhes", action: open) } }
     }
 
     private var weight: some View {
@@ -129,6 +141,8 @@ extension Board.Row.Kind {
         case .background: "gearshape.2"
         case .program: "gearshape"
         case .simulator: "iphone"
+        case .process: "cpu"
+        case .container: "shippingbox"
         }
     }
 }

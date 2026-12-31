@@ -1,7 +1,7 @@
 import RondaEngine
 import SwiftUI
 
-/// Processos antigos sem dono. A v1 só lista: o que é conhecido pode ser mantido e deixa de aparecer.
+/// Processos antigos sem dono. O que é conhecido pode ser mantido e deixa de aparecer. Aberta, a linha mostra o que dá para encerrar.
 struct OrphansView: View {
     let monitor: RondaMonitor
     let orphans: [Board.Row]
@@ -21,13 +21,13 @@ struct OrphansView: View {
 
     @ViewBuilder private var items: some View {
         ForEach(orphans) { row in
-            ItemRow(row: row, value: row.value(.memory), share: share(row)) { button("Manter", "Continua no ar e deixa de aparecer nesta lista.", row, true) }
+            OpenableRow(monitor: monitor, row: row, share: share(row)) { button("Manter", "Continua no ar e deixa de aparecer nesta lista.", row, true) }
         }
         if !kept.isEmpty {
             Disclosure(title: Format.count(kept.count, "mantido por você", "mantidos por você"), isExpanded: $showsKept)
             if showsKept {
                 ForEach(kept) { row in
-                    ItemRow(row: row, value: row.value(.memory), share: share(row)) { button("Listar", "Volta a aparecer entre os órfãos.", row, false) }
+                    OpenableRow(monitor: monitor, row: row, share: share(row)) { button("Listar", "Volta a aparecer entre os órfãos.", row, false) }
                 }
             }
         }

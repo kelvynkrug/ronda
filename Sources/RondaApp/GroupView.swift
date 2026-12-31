@@ -42,6 +42,6 @@ struct GroupView: View {
             monitor: monitor, row: row,
             value: row.value(board.arrangement.order), share: board.share(of: row)
         )
-        if row.action?.effect == .open, monitor.isExpanded(row.id, default: false) { RowParts(monitor: monitor, board: board, row: row) }
+        if row.opens, monitor.isOpen(row) { RowParts(monitor: monitor, board: board, row: row) }
     }
 }

@@ -74,9 +74,11 @@ public struct SnapshotBuilder: Sendable {
             processes: processes, ownedPids: sessions.ownedPids, isInsideProject: { grouper.project(for: $0) != nil }
         )
         let tree = ProcessTree(processes), alone = orphans.flatMap { tree.subtree(of: $0.pid).map(\.pid) }
+        let running = AppCollector.running()
         let apps = AppCollector.collect(
-            processes: processes, excluded: sessions.ownedPids.union(alone), sessions: sessions.sessions, running: AppCollector.running(), shares: shares
+            processes: processes, excluded: sessions.ownedPids.union(alone), sessions: sessions.sessions, running: running, shares: shares
         )
+        let inside = Interior(tree, sessions: sessions.sessions, running: running, shares: shares).read(apps, orphans: orphans)
         // Só dá para encerrar o Docker sabendo o que para junto.
         let containers = stacks?.flatMap(\.containers)
         let docker = apps.dockerApp.flatMap { app in containers.flatMap { app.holding($0) } }
@@ -87,7 +89,7 @@ public struct SnapshotBuilder: Sendable {
             repeatedCommands: sessions.repeated,
             orphans: orphans,
             warnings: scan.warnings + (stacks == nil ? ["Docker ausente ou parado"] : []),
-            load: load, apps: apps.apps, docker: apps.docker, dockerApp: docker, background: apps.background
+            load: load, apps: apps.apps, docker: apps.docker, dockerApp: docker, background: apps.background, inside: inside
         )
     }
 }

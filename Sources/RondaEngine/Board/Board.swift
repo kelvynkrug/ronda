@@ -3,7 +3,7 @@ import Foundation
 /// O que o popover mostra, já decidido e em texto. A interface só desenha.
 public struct Board: Sendable, Equatable {
     public struct Row: Identifiable, Sendable, Equatable {
-        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background, program, simulator }
+        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background, program, simulator, process, container }
         /// `safe`: pode sair sem perda. `attention`: pede uma olhada. `live`: em uso agora. `quiet`: sem pendência.
         /// `unsure`: o app não conseguiu julgar.
         public enum Tone: Sendable { case safe, attention, live, quiet, unsure }
@@ -28,8 +28,10 @@ public struct Board: Sendable, Equatable {
         public var action: Action?
         /// Segunda ação, a lixeira da worktree que ainda tem trabalho.
         public var removal: Action?
-        /// Do que a linha é feita. Ela abre para mostrar.
+        /// Do que a linha é feita. Vem preenchido só com ela aberta.
         public var parts: [Row] = []
+        /// Há o que mostrar dentro dela.
+        public var opens = false
         /// Explicação no fim dos itens abertos.
         public var footnote: String?
 
@@ -52,6 +54,8 @@ public struct Board: Sendable, Equatable {
             case .disk: isDisk ? Double(bytes ?? 0) : 0
             }
         }
+        /// Item de dentro que só se explica: sozinho, não dá para encerrar.
+        public var isPiece: Bool { if kind == .process, case .explain = action?.effect { true } else { false } }
         public var needsAttention: Bool { tone == .safe || tone == .attention }
     }
 
@@ -171,7 +175,7 @@ public struct Board: Sendable, Equatable {
     /// `batches` são os lotes em confirmação, em andamento ou recém-terminados.
     public init(
         _ snapshot: Snapshot, arrangement: Arrangement = Arrangement(), keeping: Set<String> = [], holding: Set<String> = [],
-        batches: [String: Batch] = [:], previous: Board? = nil
+        batches: [String: Batch] = [:], open: Set<String> = [], previous: Board? = nil
     ) {
         let now = snapshot.generatedAt, previous = previous?.arrangement == arrangement ? previous : nil
         self.arrangement = arrangement
@@ -196,9 +200,24 @@ public struct Board: Sendable, Equatable {
             let rows = snapshot.projects.flatMap { Self.rows($0, now, named: true) }.filter { !hidden.contains($0.id) } + own
             fresh = Self.looseGroups(rows, arrangement, previous)
         }
+        func isHeld(_ row: Row) -> Bool { holding.contains(row.id) || row.parts.contains(where: isHeld) }
+        /// Os itens de dentro ficam no lugar, e o que tem pergunta ou retorno na tela continua nela mesmo que já tenha sumido.
+        func settled(_ row: Row, _ before: Row?) -> Row {
+            guard let before, !before.parts.isEmpty else { return row }
+            var row = row
+            let old = Dictionary(before.parts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let current = row.parts.filter { !holding.contains($0.id) }.map { settled($0, old[$0.id]) }, present = Set(current.map(\.id))
+            row.parts = Self.stable(current + before.parts.filter { !present.contains($0.id) && isHeld($0) }, before.parts)
+            return row
+        }
+        let shownBefore = Dictionary((previous?.groups ?? []).flatMap { $0.rows + $0.quiet }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        func opened(_ row: Row) -> Row { settled(Self.opened(row, snapshot, open), shownBefore[row.id]) }
+        for index in fresh.indices {
+            fresh[index].rows = fresh[index].rows.map(opened)
+            fresh[index].quiet = fresh[index].quiet.map(opened)
+        }
         for before in previous?.groups ?? [] {
             let held = batches.values.filter { $0.group == before.id }
-            func isHeld(_ row: Row) -> Bool { holding.contains(row.id) || row.parts.contains { holding.contains($0.id) } }
             guard !held.isEmpty || (before.rows + before.quiet).contains(where: isHeld) else { continue }
             let index = fresh.firstIndex { $0.id == before.id } ?? fresh.count
             if index == fresh.count {
@@ -208,16 +227,9 @@ public struct Board: Sendable, Equatable {
                 empty.closing = held.first { $0.kind == .project }
                 fresh.append(empty)
             }
-            let present = Set((fresh[index].rows + fresh[index].quiet).map(\.id)), all = before.rows + before.quiet
+            let present = Set((fresh[index].rows + fresh[index].quiet).map(\.id))
             func hold(_ rows: [Row], _ old: [Row]) -> [Row] {
-                let current = rows.filter { !holding.contains($0.id) }.map { row in
-                    // O item aberto dentro da linha pode ter sumido, mas a linha segue com os números e no lugar de agora.
-                    guard let before = all.first(where: { $0.id == row.id }) else { return row }
-                    var row = row
-                    row.parts = Self.stable(row.parts.filter { !holding.contains($0.id) } + before.parts.filter { holding.contains($0.id) }, before.parts)
-                    return row
-                }
-                return Self.stable(current + old.filter { holding.contains($0.id) || (isHeld($0) && !present.contains($0.id)) }, old)
+                return Self.stable(rows.filter { !holding.contains($0.id) } + old.filter { holding.contains($0.id) || (isHeld($0) && !present.contains($0.id)) }, old)
             }
             fresh[index].rows = hold(fresh[index].rows, before.rows)
             fresh[index].quiet = hold(fresh[index].quiet, before.quiet)
@@ -232,23 +244,47 @@ public struct Board: Sendable, Equatable {
         peakDisk = all.map { $0.amount(.disk) }.max() ?? 0
         peakCPU = all.map { $0.amount(.cpu) }.max() ?? 0
 
+        let sessions = snapshot.projects.flatMap(\.sessions), repeatedBefore = Dictionary((previous?.repeated ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         repeated = Self.stable(snapshot.repeatedCommands.enumerated().map { index, command in
             // Comandos diferentes podem ter o mesmo nome curto.
             let twin = snapshot.repeatedCommands[..<index].filter { $0.name == command.name }.count
-            return Row(
+            var row = Row(
                 id: "\(command.name)#\(twin)", kind: .repeated, title: command.name,
                 detail: "\(command.copies) cópias em \(command.sessionPids.count) sessões", tone: .quiet, bytes: command.memoryBytes,
                 help: "Cada sessão abre a própria cópia. O peso já está somado nas sessões, e fechar uma delas encerra a cópia dela."
             )
+            // Aqui o que importa é de quem é cada cópia.
+            let copies = sessions.flatMap { session in
+                (snapshot.inside[Self.rowId(session)] ?? []).filter { command.pids.contains($0.pid) }.map { item in
+                    var copy = Self.row(item, now)
+                    (copy.title, copy.provider) = (session.displayName, Provider(session.agent))
+                    return copy
+                }
+            }
+            row.opens = !copies.isEmpty
+            if open.contains(row.id) { row.parts = copies.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) } }
+            return settled(row, repeatedBefore[row.id])
         }, previous?.repeated)
 
-        let orphanRows = snapshot.orphans.map { orphan in
+        // Encerrada a penúltima cópia, o comando deixa de ser repetido, e o retorno ainda precisa de onde aparecer.
+        let listed = Set(repeated.map(\.id))
+        repeated = Self.stable(repeated + (previous?.repeated ?? []).filter { !listed.contains($0.id) && isHeld($0) }, previous?.repeated)
+
+        let orphansBefore = (previous?.orphans ?? []) + (previous?.kept ?? [])
+        var orphanRows = snapshot.orphans.map { orphan in
             (keeping.contains(Self.keepKey(orphan)), Row(
-                id: "\(orphan.pid)|\(Self.keepKey(orphan))", kind: .orphan, title: orphan.name,
+                id: Self.rowId(orphan), kind: .orphan, title: orphan.name,
                 detail: "no ar há \(Format.elapsed(from: orphan.startedAt, to: now))" + (orphan.cwd.flatMap { $0 == "/" ? nil : $0 }.map { " · \(Self.tail($0))" } ?? ""),
                 tone: .attention, bytes: orphan.memoryBytes, help: "pid \(orphan.pid)" + (orphan.cwd.map { ", em \($0)" } ?? "")
             ))
         }
+        for index in orphanRows.indices {
+            let row = orphanRows[index].1
+            orphanRows[index].1 = settled(Self.opened(row, snapshot, open), orphansBefore.first { $0.id == row.id })
+        }
+        // Encerrado, o órfão some da leitura na hora, e o retorno ainda precisa de onde aparecer.
+        let ids = Set(orphanRows.map(\.1.id))
+        orphanRows += orphansBefore.filter { !ids.contains($0.id) && isHeld($0) }.map { (keeping.contains(Self.keepKey(of: $0)), $0) }
         orphans = Self.stable(orphanRows.filter { !$0.0 }.map(\.1), previous?.orphans)
         // Mantido é decisão já tomada: não pede mais uma olhada.
         kept = orphanRows.filter(\.0).map { orphan in
@@ -391,7 +427,7 @@ public struct Board: Sendable, Equatable {
     static func keepKey(_ orphan: Orphan) -> String { "\(orphan.name)|\(orphan.cwd ?? "")|\(orphan.fingerprint)" }
 
     /// Chave guardada quando o usuário manda manter esta linha.
-    static func keepKey(of row: Row) -> String { String(row.id.drop { $0 != "|" }.dropFirst()) }
+    static func keepKey(of row: Row) -> String { String(row.id.dropFirst(orphanPrefix.count).drop { $0 != "|" }.dropFirst()) }
 
     static func stable<T: Identifiable>(_ items: [T], _ previous: [T]?) -> [T] {
         guard let previous else { return items }
@@ -456,15 +492,18 @@ public struct Board: Sendable, Equatable {
     private static func weights(of stack: DockerStack) -> String {
         let sorted = stack.containers.sorted { ($0.memoryBytes ?? 0) > ($1.memoryBytes ?? 0) }
         return sorted.prefix(3).map { container in
-            // O Compose monta o nome com o do projeto na frente e o número no fim.
-            var name = container.name
-            if name.hasPrefix(stack.name + "-") { name.removeFirst(stack.name.count + 1) }
-            if name.hasSuffix("-1") { name.removeLast(2) }
-            // O Supabase põe o serviço no meio: supabase_db_projeto.
-            let words = name.split(separator: "_", maxSplits: 2)
-            if words.count == 3, words[0] == "supabase" { name = String(words[1]) }
-            return name + (container.memoryBytes.map { " " + Format.size($0) } ?? "")
+            shortName(container, in: stack) + (container.memoryBytes.map { " " + Format.size($0) } ?? "")
         }.joined(separator: " · ") + (sorted.count > 3 ? " · mais \(sorted.count - 3)" : "")
+    }
+
+    private static func shortName(_ container: DockerContainer, in stack: DockerStack) -> String {
+        // O Compose monta o nome com o do projeto na frente e o número no fim.
+        var name = container.name
+        if name.hasPrefix(stack.name + "-") { name.removeFirst(stack.name.count + 1) }
+        if name.hasSuffix("-1") { name.removeLast(2) }
+        // O Supabase põe o serviço no meio: supabase_db_projeto.
+        let words = name.split(separator: "_", maxSplits: 2)
+        return words.count == 3 && words[0] == "supabase" ? String(words[1]) : name
     }
 
     private static let smallestProgram: UInt64 = 5 * 1_048_576
@@ -576,6 +615,56 @@ public struct Board: Sendable, Equatable {
         )
     }
 
+    // MARK: linhas abertas
+
+    /// A linha com o que há dentro dela, se estiver aberta.
+    static func opened(_ row: Row, _ snapshot: Snapshot, _ open: Set<String>) -> Row {
+        var row = row
+        // O Docker e o segundo plano já vêm com os itens, e cada um deles também abre.
+        guard row.parts.isEmpty else {
+            row.opens = true
+            row.parts = row.parts.map { opened($0, snapshot, open) }
+            return row
+        }
+        let now = snapshot.generatedAt, isOpen = open.contains(row.id)
+        if row.kind == .stack, let stack = snapshot.projects.lazy.flatMap(\.stacks).first(where: { rowId($0) == row.id }) {
+            row.opens = !stack.containers.isEmpty
+            if isOpen { row.parts = stack.containers.map { Self.row($0, in: stack, now, snapshot.load.cores) }.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) } }
+            return row
+        }
+        let items = snapshot.inside[row.id] ?? []
+        // A sessão abre mesmo sem outros processos, para dizer do que se tratava.
+        row.opens = !items.isEmpty || row.kind == .session
+        if isOpen {
+            row.parts = items.map { Self.row($0, now) }
+            if row.kind == .app, items.contains(where: \.isPage) { row.footnote = "Só o navegador sabe qual processo é de qual aba. No Chrome, veja em Janela › Gerenciador de Tarefas." }
+        }
+        return row
+    }
+
+    static func row(_ item: ProcessItem, _ now: Date) -> Row {
+        let others = item.pids.count - 1
+        var row = Row(
+            id: item.id, kind: .process, title: item.name,
+            detail: [item.note, "há \(Format.elapsed(from: item.startedAt, to: now))", others > 0 ? Format.count(item.pids.count, "processo", "processos") : nil].compactMap(\.self).joined(separator: " · "),
+            tone: .quiet, bytes: item.memoryBytes, cpu: item.cpuPercent, since: item.startedAt, help: [item.path.isEmpty ? nil : short(item.path), "pid \(item.pid)"].compactMap(\.self).joined(separator: "\n")
+        )
+        row.action = switch item.fate {
+        case .ends(let question): Action(title: "Encerrar", confirmation: question, help: "Pede para ele sair, com pergunta antes. A Ronda não força.")
+        case .stays(let reason): Action(title: "Ver", effect: .explain(reason), help: "Por que não dá para encerrar por aqui")
+        }
+        return row
+    }
+
+    static func row(_ container: DockerContainer, in stack: DockerStack, _ now: Date, _ cores: Int) -> Row {
+        Row(
+            id: rowId(container), kind: .container, title: shortName(container, in: stack),
+            detail: [container.startedAt.map { "no ar há \(Format.elapsed(from: $0, to: now))" }, container.isTemporary ? "temporário" : nil].compactMap(\.self).joined(separator: " · "),
+            tone: .quiet, bytes: container.memoryBytes, cpu: container.cpuPercent.map { $0 / Double(max(cores, 1)) }, since: container.startedAt, provider: .docker, help: container.name,
+            action: Action(title: "Parar", confirmation: stack.stoppingWarning(for: container), help: container.isTemporary ? "Para só este container, que some por ser temporário." : "Para só este container. Nada é apagado e dá para subir de novo.")
+        )
+    }
+
     private static func ignoredWarning(_ worktree: Worktree) -> String? {
         worktree.ignoredSummary.map { "Vão junto arquivos fora do git: \($0). Apagar?" }
     }
@@ -584,8 +673,12 @@ public struct Board: Sendable, Equatable {
     static func rowId(_ session: AgentSession) -> String { "sessao|\(session.pid)|\(session.startedAt.timeIntervalSince1970)" }
     static func rowId(_ app: MachineApp) -> String { "app|\(app.pid)|\(app.startedAt.timeIntervalSince1970)" }
     static func rowId(_ item: BackgroundItem) -> String {
-        "segundo-plano|\(item.key)"
+        backgroundPrefix + item.key
     }
+    static let backgroundPrefix = "segundo-plano|"
+    static let orphanPrefix = "orfao|"
+    static func rowId(_ orphan: Orphan) -> String { "\(orphanPrefix)\(orphan.pid)|\(keepKey(orphan))" }
+    static func rowId(_ container: DockerContainer) -> String { "container|\(container.id)" }
     static func rowId(_ worktree: Worktree) -> String { "worktree|\(worktree.path)" }
 
     /// Fim do caminho, que é a parte que identifica a pasta.

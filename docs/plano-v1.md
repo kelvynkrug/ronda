@@ -180,6 +180,7 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 | Lixeira na linha de toda worktree, mesmo com arquivos soltos ou HEAD destacado | `WorktreeFacts.swift`, `WorktreeState.swift`, `WorktreeActions.swift`, `Board.swift`, `ActionRow.swift` | Commit que só existe nela sempre recusa; arquivos soltos vão e voltam iguais; commits antigos e o que está preparado para commit sobrevivem a um `git gc` |
 | Grupo recolhido diz o que há nele e dicas aparecem ao passar o mouse | `Board.swift`, `Controls.swift`, `Hint.swift` | Captura com dados reais e conferência no uso |
 | Conversas e pastas abrem em abas do iTerm | `SessionActions.swift` | Teste com abridor de mentira e um arquivo inofensivo aberto no iTerm real |
+| Clicar numa linha abre o que há dentro: do que se tratava a sessão, processos, containers, cópias de MCP, órfãos e abas do navegador | `Interior.swift`, `InteriorSimulator.swift`, `ProcessActions.swift`, `SessionStory.swift`, `BrowserTabs.swift`, `InsideViews.swift`, `Board.swift`, `RondaMonitor.swift` | Encerrar um filho não derruba o irmão nem o pai; o que sustenta sessão, terminal ou agente não ganha botão; nada de dentro chega à IA nem ao JSON; ações testadas só com processos do próprio teste, Docker e navegador de mentira |
 
 ## Revisão
 

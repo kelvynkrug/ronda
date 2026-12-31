@@ -194,10 +194,44 @@ private struct FakeDocker {
         #expect(try await settled() == .failed("Error: sem rede. Dá para tentar de novo pelo Histórico"))
         try FileManager.default.removeItem(at: stuck)
         monitor.undo(entry, on: row.id)
-        #expect(try await settled() == .done("Stack no ar de novo", undo: nil))
+        #expect(try await settled() == .done("No ar de novo", undo: nil))
         #expect(docker.up == ["c1"])
         for _ in 0..<100 where monitor.outcome(of: row.id) != nil { try await Task.sleep(for: .milliseconds(50)) }
         #expect(monitor.outcome(of: row.id) == nil)
+    }
+
+    /// Clicar abre a stack e a sessão, e parar um container deixa o outro no ar.
+    @Test @MainActor func openRowStopsOneContainerAndTellsTheStory() async throws {
+        let docker = try FakeDocker(["c1", "c2"], temporary: "c2")
+        defer { try? FileManager.default.removeItem(at: docker.folder) }
+        let monitor = RondaMonitor(
+            builder: SnapshotBuilder(roots: [docker.folder.path + "/nada"], shell: docker.actions.shell), defaults: try testDefaults(),
+            history: History(directory: docker.folder.appendingPathComponent("dados"))
+        )
+        monitor.readConversation = { _ in SessionStory(subject: "Login") }
+        let stacks = try #require(await DockerCollector.collect(shell: docker.actions.shell))
+        let session = AgentSession(pid: 1, agent: .claude, cwd: "/p", startedAt: .distantPast, memoryBytes: 1, processCount: 1)
+        let memory = SystemMemory(totalBytes: 1, usedBytes: 1, swapUsedBytes: 0, pressure: .normal)
+        monitor.present(Snapshot(generatedAt: .distantFuture, memory: memory, projects: [Project(name: "p", path: "/p", sessions: [session], stacks: stacks, worktrees: [])], repeatedCommands: [], orphans: [], warnings: []))
+        func row(_ kind: Board.Row.Kind) -> Board.Row? { monitor.board?.groups.flatMap { $0.rows + $0.quiet }.first { $0.kind == kind } }
+
+        let opened = try #require(row(.session))
+        monitor.toggle(opened)
+        for _ in 0..<100 where monitor.stories[opened.id]?.isReading != false { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(monitor.stories[opened.id]?.story?.subject == "Login")
+        monitor.toggle(opened)
+        #expect(monitor.stories.isEmpty && !monitor.isOpen(opened))
+
+        let stack = try #require(row(.stack))
+        #expect(stack.opens && stack.parts.isEmpty)
+        monitor.toggle(stack)
+        let part = try #require(row(.stack)?.parts.first { $0.id == "container|c1" })
+        monitor.act(on: part.id)
+        #expect(monitor.activities[part.id]?.isQuestion == true && docker.up == ["c1", "c2"])
+        monitor.confirm(part.id)
+        for _ in 0..<100 where monitor.activities[part.id]?.isBusy == true { try await Task.sleep(for: .milliseconds(50)) }
+        guard case .done(_, let entry?) = monitor.activities[part.id] else { Issue.record("não terminou"); return }
+        #expect(docker.up == ["c2"] && entry.undo == .startStack(containers: ["c1"]))
     }
 
     /// A pergunta aceita precisa descrever o que para agora, e não o que havia quando ela apareceu.

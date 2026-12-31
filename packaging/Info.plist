@@ -24,6 +24,8 @@
 	<string>15.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Para listar as abas do navegador pelo título e fechar a que você escolher. Os títulos ficam só na tela.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

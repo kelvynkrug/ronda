@@ -48,15 +48,36 @@ public struct CodexConversation: Sendable {
         }
     }
 
+    private static let root = NSHomeDirectory() + "/.codex/"
+
     private static func lookup(_ pid: Int32, _ startedAt: Date) -> Self? {
-        let root = NSHomeDirectory() + "/.codex/"
+        let paths = rollouts(pid)
+        return paths.isEmpty ? nil : read(paths: paths, startedAt: startedAt, index: root + "session_index.jsonl")
+    }
+
+    /// Arquivo da conversa principal deste processo, ou do binário que ele abriu.
+    static func transcript(of pid: Int32, startedAt: Date) -> String? {
+        guard ProcessCollector.startDate(of: pid) == startedAt else { return nil }
+        for paths in ([pid] + children(pid).map(\.pid)).lazy.map(rollouts) where !paths.isEmpty { return paths.first(where: isMain) }
+        return nil
+    }
+
+    /// As conversas auxiliares dizem de qual outra vieram.
+    static func isMain(_ path: String) -> Bool {
+        guard let file = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? file.close() }
+        guard let header = try? file.read(upToCount: window), let meta = try? JSONDecoder().decode(Metadata.self, from: header.prefix { $0 != 10 }) else { return false }
+        return meta.type == "session_meta" && meta.payload.parent_thread_id == nil
+    }
+
+    private static func rollouts(_ pid: Int32) -> [String] {
         let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-        guard bytes > 0 else { return nil }
+        guard bytes > 0 else { return [] }
         let stride = MemoryLayout<proc_fdinfo>.stride
         var list = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / stride + 32)
         let capacity = Int32(list.count * stride)
         let used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, capacity)
-        guard used > 0 else { return nil }
+        guard used > 0 else { return [] }
         var paths = Set<String>()
         let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
         for fd in list.prefix(Int(used) / stride) where fd.proc_fdtype == PROX_FDTYPE_VNODE {
@@ -66,7 +87,7 @@ public struct CodexConversation: Sendable {
             guard path.hasPrefix(root + "sessions/"), path.hasSuffix(".jsonl"), (path as NSString).lastPathComponent.hasPrefix("rollout-") else { continue }
             paths.insert(path)
         }
-        return read(paths: paths.sorted(), startedAt: startedAt, index: root + "session_index.jsonl")
+        return paths.sorted()
     }
 
     static func read(paths: [String], startedAt: Date, index: String) -> Self? {

@@ -78,6 +78,9 @@ public final class RondaMonitor {
         public var isQuestion: Bool { if case .confirming = self { true } else { false } }
     }
 
+    @ObservationIgnored private let baseline: Baseline.Recorder
+    @ObservationIgnored private var recordsBaseline = false
+    @ObservationIgnored private var checkedDocker = false
     @ObservationIgnored private let builder: SnapshotBuilder
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var actions: Actions
@@ -156,6 +159,7 @@ public final class RondaMonitor {
 
     public init(builder: SnapshotBuilder = SnapshotBuilder(), defaults: UserDefaults = .standard, history: History = History()) {
         self.builder = builder
+        baseline = Baseline.Recorder(directory: history.directory)
         // Fila própria: parar 12 containers não pode segurar as leituras da tela.
         actions = Actions(shell: Shell(tools: builder.shell.tools), history: history, pullRequests: builder.pullRequests)
         self.defaults = defaults
@@ -167,9 +171,13 @@ public final class RondaMonitor {
         sections = defaults.dictionary(forKey: Self.sectionsKey) as? [String: Bool] ?? [:]
     }
 
+    public func recentBaseline() async throws -> Baseline.Summary { try await baseline.recent() }
+
     /// Primeira volta, para o ícone já nascer com o estado certo.
     public func start() {
         guard loops.isEmpty else { return }
+        // A captura abre o popover sem iniciar o monitor da barra.
+        recordsBaseline = true
         run(open: false)
         Task {
             actions.sessions.removeOldFiles()
@@ -238,8 +246,10 @@ public final class RondaMonitor {
     }
 
     private func sample() async {
-        if scan == nil { await scanWorktrees() }
+        // Fechado, nada mais refaz a varredura, e o registro do dia repetiria a contagem antiga.
+        if scan.map({ recordsBaseline && !isOpen && Date().timeIntervalSince($0.at) > Baseline.interval }) ?? true { await scanWorktrees() }
         guard let scan else { return }
+        let complete = recordsBaseline && checkedDocker && !isScanning && scan.isComplete
         var fresh = await builder.sample(scan, stacks: inventory?.stacks(usage: usage))
         // Uma amostra pedida antes pode terminar depois, e não pode sobrescrever a mais nova.
         if let snapshot, snapshot.generatedAt > fresh.generatedAt { return }
@@ -250,6 +260,7 @@ public final class RondaMonitor {
         if showsSampleGrowth, !fresh.apps.isEmpty { fresh.apps[0].growth = Growth(bytes: 1_200 << 20, since: fresh.generatedAt - 2 * 3600) }
         #endif
         present(fresh)
+        if complete { await baseline.observe(fresh) }
     }
 
     private func redraw(keepingOrder: Bool = true) {
@@ -741,7 +752,10 @@ public final class RondaMonitor {
         if await builder.fetchRemotes() { await scanWorktrees() }
     }
 
-    private func readContainers() async { inventory = await DockerCollector.inventory(shell: builder.shell) }
+    private func readContainers() async {
+        inventory = await DockerCollector.inventory(shell: builder.shell)
+        checkedDocker = true
+    }
 
     private func readDocker() async {
         await readContainers()

@@ -19,6 +19,8 @@ public struct SnapshotBuilder: Sendable {
         pullRequests = PullRequests(shell: shell)
     }
 
+    static let dockerMissing = "Docker ausente ou parado"
+
     public func build(fetchingRemotes: Bool = false) async -> Snapshot {
         async let docker = DockerCollector.collect(shell: shell)
         // Primeira leitura, para a do fim ter com o que comparar.
@@ -29,6 +31,7 @@ public struct SnapshotBuilder: Sendable {
 
     /// Parte lenta: repositórios e estado de cada worktree. O que ela encontra vale para várias amostras.
     func scan() async -> WorktreeScan {
+        let start = Date(), hasGit = shell.tools.path(.git) != nil
         let collector = WorktreeCollector(shell: shell, disk: disk, pullRequests: pullRequests)
         let (repositories, failed) = await collector.repositories(roots: roots)
         let processes = ProcessCollector.collect(), idle = ProcessTree(processes).idleTerminals()
@@ -38,9 +41,10 @@ public struct SnapshotBuilder: Sendable {
         )
         return WorktreeScan(
             repositories: repositories, worktrees: worktrees,
-            warnings: shell.tools.path(.git) == nil
-                ? ["git não encontrado, worktrees não foram lidas"]
-                : failed.map { "não foi possível listar as worktrees de \($0)" } + (await fetch.failures)
+            warnings: hasGit
+                ? failed.map { "não foi possível listar as worktrees de \($0)" } + (await fetch.failures)
+                : ["git não encontrado, worktrees não foram lidas"],
+            at: start, isComplete: hasGit && failed.isEmpty
         )
     }
 
@@ -89,7 +93,7 @@ public struct SnapshotBuilder: Sendable {
             projects: grouper.group(sessions: sessions.sessions, stacks: stacks ?? [], worktrees: scan.worktrees),
             repeatedCommands: sessions.repeated,
             orphans: orphans,
-            warnings: scan.warnings + (stacks == nil ? ["Docker ausente ou parado"] : []),
+            warnings: scan.warnings + (stacks == nil ? [Self.dockerMissing] : []),
             load: load, apps: apps.apps, docker: apps.docker, dockerApp: docker, background: apps.background, inside: inside, ports: ports
         )
     }
@@ -99,4 +103,7 @@ struct WorktreeScan: Sendable {
     var repositories: [Repository]
     var worktrees: [Worktree]
     var warnings: [String]
+    var at: Date
+    /// Todos os repositórios foram lidos. Falha ao consultar o servidor não conta: ela pode durar para sempre.
+    var isComplete: Bool
 }

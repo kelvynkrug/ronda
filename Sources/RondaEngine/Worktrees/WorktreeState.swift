@@ -34,6 +34,7 @@ struct WorktreeFacts: Sendable, Equatable {
     var oldCommits: [String] = []
     var baseBranch: String?
     var looseFiles: Int?
+    var lastTouched: Date?
     var ignoredFiles: [String] = []
     var headIsAncestorOfBase: Bool?
     var contentIsInBase: Bool?

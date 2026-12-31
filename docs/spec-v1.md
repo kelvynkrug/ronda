@@ -46,7 +46,7 @@ Ficam para a v2:
 
 ## Métricas
 
-- v1: itens vencidos no fim do dia (worktree morta ou vazia, sessão ou stack sem uso há mais de 24 h). Meta: até 2, por 10 dias úteis. A linha de base sai da fase 0.
+- v1: itens vencidos no fim do dia (worktree morta ou vazia, sessão ou stack sem uso há mais de 24 h). Meta: até 2, por 10 dias úteis. A linha de base sai da fase 0. O app grava sozinho o registro do dia, no máximo a cada 30 min e só com os repositórios e o Docker lidos (Docker fechado conta como zero stacks, e falha ao consultar o servidor não impede). Com o popover fechado, a varredura das worktrees é refeita a cada 30 min para isso, e o Histórico mostra os últimos 14 dias contra a meta. Dia sem registro fica de fora.
 - Produto: tempo mediano entre o merge e a limpeza completa da tarefa. Meta: menos de 1 dia.
 - Limite: o app não pode aumentar o número de paradas diárias.
 
@@ -113,6 +113,11 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - Sessão, app ou programa cuja memória subiu pelo menos 500 MB e 50% nas últimas 6 horas e não voltou ganha uma seta âmbar e "cresceu 1,1 GB em 2 h" no começo da linha, e conta em "para olhar". O botão é o de sempre.
 - Compara o menor peso dos últimos 5 minutos com o menor de antes, para um pico de compilação não contar. Os 10 primeiros minutos do programa ficam de fora, porque todo programa cresce ao abrir. Estável por 6 horas, o tamanho novo vira o normal.
 - As leituras, uma por minuto, ficam só na memória da Ronda: ao reabrir o app a contagem recomeça.
+
+### Trabalho esquecido
+
+- Worktrees com arquivos sem commit ou commits fora da main, sem processo dentro, em que ninguém mexe há mais de 3 dias. Vêm da mais antiga para a mais nova, com o botão e a lixeira da linha do projeto. Projeto poupado fica de fora.
+- "Mexer" é o mais novo entre a criação da worktree, o commit atual e os arquivos soltos. Abrir a pasta ou atualizar a main não conta. A mesma data ordena as worktrees por tempo parado.
 
 ### Portas em uso
 

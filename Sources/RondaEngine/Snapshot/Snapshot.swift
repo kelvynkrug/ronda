@@ -169,6 +169,8 @@ public struct Worktree: Codable, Sendable, Equatable {
     public var oldCommits = 0
     /// Por que a pasta não pode ir para a Lixeira. `nil` quando pode, com confirmação.
     public var folderRefusal: String?
+    /// Último commit ou edição.
+    public var lastTouched: Date?
 
     /// Sem branch vale o nome da pasta, que pode ser o mesmo do repositório.
     public var title: String {

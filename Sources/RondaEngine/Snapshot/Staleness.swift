@@ -48,6 +48,15 @@ extension Worktree {
     }
 }
 
+extension Worktree {
+    private static let forgottenAfter: TimeInterval = 3 * 24 * 3600
+
+    /// Trabalho que não chegou à main e em que ninguém mexe há dias.
+    func isForgotten(at now: Date) -> Bool {
+        [.uncommitted, .alive].contains(state) && processesInside == 0 && Staleness.isStale(lastTouched, at: now, after: Self.forgottenAfter)
+    }
+}
+
 extension Snapshot {
     /// Memória parada que acende o ícone. Disco de worktree não entra.
     var reclaimableBytes: UInt64 {

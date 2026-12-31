@@ -31,6 +31,7 @@ import SwiftUI
             // Abre as linhas feitas de outras, como a do Docker.
             if CommandLine.arguments.contains("--partes") { for id in ["docker|aberto", "segundo-plano"] { monitor.setExpanded(id, true) } }
             // Abre uma linha como o clique faz. As abas são de mentira.
+            if CommandLine.arguments.contains("--esquecido") { monitor.setExpanded("esquecido", true) }
             if CommandLine.arguments.contains("--portas") { monitor.setExpanded("portas", true) }
             if let title = option("--abrir"), let row = (monitor.board.map { $0.groups.flatMap { $0.rows + $0.quiet } + $0.repeated + $0.orphans } ?? []).first(where: { $0.title == title || $0.id.hasPrefix(title) }) {
                 if let group = monitor.board?.groups.first(where: { ($0.rows + $0.quiet).contains { $0.id == row.id } }) { monitor.setExpanded(group.id, true) }
@@ -59,7 +60,7 @@ import SwiftUI
                 if CommandLine.arguments.contains("--descartar") { monitor.discardReviewed() }
                 if CommandLine.arguments.contains("--apagar-pasta") { monitor.trashReviewedFolder() }
             }
-            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init)))
+            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init), sampleMetric: CommandLine.arguments.contains("--metrica") ? sampleMetric : nil))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host
@@ -75,6 +76,13 @@ import SwiftUI
         }
         app.run()
     }
+
+    private static let sampleMetric: Baseline.Summary = {
+        let totals = [6, 5, 7, 4, 3, 5, 2, 3, 2, 1, 0, 2, 1]
+        return Baseline.Summary(records: totals.enumerated().map { index, total in
+            BaselineRecord(day: "2026-12-\(index + 18)", worktrees: total / 2, sessions: total - total / 2, stacks: 0)
+        })
+    }()
 
     private static func sampleTabs() -> String {
         let titles = [("Painel de vendas", "app.exemplo.com"), ("Caixa de entrada (3)", "mail.exemplo.com"), ("Documentação do Swift", "docs.exemplo.org"), ("Pull request 42", "git.exemplo.com"), ("Agenda", "agenda.exemplo.com"), ("Playlist de foco", "musica.exemplo.com"), ("Receita de bolo", "receitas.exemplo.com"), ("Mapa", "mapas.exemplo.com"), ("Notícias", "jornal.exemplo.com")]

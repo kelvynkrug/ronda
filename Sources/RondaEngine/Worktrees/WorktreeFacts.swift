@@ -37,6 +37,7 @@ struct WorktreeFactsReader: Sendable {
 
         if let parsed = await status {
             facts.looseFiles = parsed.loose
+            facts.lastTouched = await lastTouched(entry.path, parsed.paths)
             facts.hasConflict = parsed.hasConflict
             facts.ignoredFiles = parsed.ignored.filter(Self.isRelevantIgnored)
         }
@@ -75,7 +76,7 @@ struct WorktreeFactsReader: Sendable {
     }
 
     /// Conta arquivo por arquivo. Se uma pasta nova for grande demais para isso, ela conta como um só.
-    func readStatus(_ path: String) async -> (loose: Int, ignored: [String], hasConflict: Bool)? {
+    func readStatus(_ path: String) async -> (loose: Int, paths: [String], ignored: [String], hasConflict: Bool)? {
         for depth in ["all", "normal"] {
             guard let result = try? await shell.git(["status", "--porcelain=v1", "-z", "--untracked-files=" + depth, "--ignored=matching"], in: path, timeout: 30) else { return nil }
             if result.ok { return Self.parseStatus(result.text) }
@@ -84,18 +85,28 @@ struct WorktreeFactsReader: Sendable {
         return nil
     }
 
-    static func parseStatus(_ text: String) -> (loose: Int, ignored: [String], hasConflict: Bool) {
-        var loose = 0, ignored: [String] = [], hasConflict = false
+    static func parseStatus(_ text: String) -> (loose: Int, paths: [String], ignored: [String], hasConflict: Bool) {
+        var loose = 0, paths: [String] = [], ignored: [String] = [], hasConflict = false
         var fields = text.split(separator: "\0", omittingEmptySubsequences: true).makeIterator()
         while let field = fields.next() {
             let code = field.prefix(2)
             if code == "!!" { ignored.append(String(field.dropFirst(3))); continue }
             loose += 1
+            paths.append(String(field.dropFirst(3)))
             if code.contains("U") || code == "AA" || code == "DD" { hasConflict = true }
             // Renomeação e cópia trazem o caminho de origem no campo seguinte.
             if code.contains("R") || code.contains("C") { _ = fields.next() }
         }
-        return (loose, ignored, hasConflict)
+        return (loose, paths, ignored, hasConflict)
+    }
+
+    /// Última vez que alguém trabalhou nela: a criação, o commit atual ou o arquivo solto mais novo. Abrir a pasta ou atualizar a main não conta.
+    private func lastTouched(_ path: String, _ files: [String]) async -> Date? {
+        let commit = (try? await shell.git(["log", "-1", "--format=%ct"], in: path)).flatMap { $0.ok ? Double($0.trimmed) : nil }.map(Date.init(timeIntervalSince1970:))
+        func date(_ file: String, _ key: FileAttributeKey) -> Date? { (try? FileManager.default.attributesOfItem(atPath: file))?[key] as? Date }
+        // Arquivo apagado não tem data: vale a da pasta em que ele estava.
+        let edits = files.map { path + "/" + $0 }.map { date($0, .modificationDate) ?? date(($0 as NSString).deletingLastPathComponent, .modificationDate) }
+        return (edits + [commit, date(path + "/.git", .creationDate)]).compactMap(\.self).max()
     }
 
     /// Descarta só o que se recria sozinho e tem nome inconfundível. Nomes ambíguos (`out`, `dist`, `build`)

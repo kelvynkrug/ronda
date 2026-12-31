@@ -32,6 +32,8 @@ public struct Board: Sendable, Equatable {
         public var parts: [Row] = []
         /// Há o que mostrar dentro dela.
         public var opens = false
+        /// Há quantos dias ninguém mexe, na fila do trabalho esquecido.
+        public var age: String?
         /// Explicação no fim dos itens abertos.
         public var footnote: String?
         /// A memória subiu e não voltou. O texto já vem no começo de `detail`.
@@ -162,6 +164,8 @@ public struct Board: Sendable, Equatable {
     public var needsAttention: Bool
     public var groups: [Group]
     public var repeated: [Row]
+    /// Trabalho fora da main em que ninguém mexe há dias, do mais antigo para o mais novo. As linhas são as mesmas dos projetos.
+    public var forgotten: [Row]
     /// Quem ocupa cada porta, na ordem delas.
     public var ports: [Row]
     public var orphans: [Row]
@@ -273,6 +277,17 @@ public struct Board: Sendable, Equatable {
         let listed = Set(repeated.map(\.id))
         repeated = Self.stable(repeated + (previous?.repeated ?? []).filter { !listed.contains($0.id) && isHeld($0) }, previous?.repeated)
 
+        let forgottenRows = snapshot.projects.filter { !$0.isSpared }.flatMap { project in
+            project.worktrees.filter { $0.isForgotten(at: now) }.map { worktree in
+                var row = Self.row(worktree, now, showsAge: false)
+                row.age = worktree.lastTouched.map { Self.days(since: $0, now) }
+                row.detail += " · \(project.name)"
+                return row
+            }
+        }
+        let listedForgotten = Set(forgottenRows.map(\.id))
+        forgotten = Self.sorted(forgottenRows + (previous?.forgotten ?? []).filter { !listedForgotten.contains($0.id) && isHeld($0) }, .idle)
+
         let portRows = Self.portRows(snapshot), listedPorts = Set(portRows.map(\.id))
         ports = (portRows + (previous?.ports ?? []).filter { !listedPorts.contains($0.id) && isHeld($0) }).sorted { $0.id < $1.id }
 
@@ -338,6 +353,8 @@ public struct Board: Sendable, Equatable {
         row.action?.isRecommended = false
         return row
     }
+
+    private static func days(since date: Date, _ now: Date) -> String { "\(Int(now.timeIntervalSince(date) / 86_400)) d" }
 
     private static func projectGroups(
         _ snapshot: Snapshot, _ order: Arrangement.Order, hidden: Set<String>, holding: Set<String>, batches: [String: Batch], previous: Board?
@@ -633,26 +650,28 @@ public struct Board: Sendable, Equatable {
         )
     }
 
-    private static func row(_ worktree: Worktree, _ now: Date) -> Row {
+    /// `showsAge`: a fila do trabalho esquecido já mostra a idade na coluna da direita.
+    private static func row(_ worktree: Worktree, _ now: Date, showsAge: Bool = true) -> Row {
         let loose = Format.count(worktree.looseFiles, "arquivo solto", "arquivos soltos")
         let inside = Format.count(worktree.processesInside, "processo aberto", "processos abertos")
         let inUse = worktree.processesInside > 0
         let clean = worktree.ignoredFiles.isEmpty ? "limpa" : Format.count(worktree.ignoredFiles.count, "ignorado", "ignorados")
         let merged = worktree.pullRequest.map { "PR #\($0.number) mergeado" } ?? "já na main"
         let terminals = Format.count(worktree.idleTerminals, "terminal parado", "terminais parados")
+        let idle = showsAge && worktree.isForgotten(at: now) ? worktree.lastTouched.map { "há \(Self.days(since: $0, now)) · " } ?? "" : ""
         let (detail, tone): (String, Row.Tone) = switch worktree.state {
         case .dead where !worktree.isLeftover(at: now): ("criada há pouco · na main", .quiet)
         case .dead: ("\(merged) · \(clean)", .safe)
         case .empty where !worktree.isLeftover(at: now): ("criada há pouco · ainda sem commit", .quiet)
         case .empty: ("nunca recebeu commit · \(clean)", .safe)
         case .doneInUse: ("\(merged) · \(inside)", .attention)
-        case .uncommitted: inUse ? ("em uso agora · \(loose)", .live) : (Format.count(worktree.looseFiles, "arquivo sem commit", "arquivos sem commit"), .attention)
-        case .alive: inUse ? ("em uso agora" + (worktree.reason == nil ? " · fora da main" : ""), .live) : ("tem commits fora da main", .quiet)
+        case .uncommitted: inUse ? ("em uso agora · \(loose)", .live) : (idle + Format.count(worktree.looseFiles, "arquivo sem commit", "arquivos sem commit"), .attention)
+        case .alive: inUse ? ("em uso agora" + (worktree.reason == nil ? " · fora da main" : ""), .live) : (idle + "tem commits fora da main", .quiet)
         case .unknown: (worktree.reason ?? "estado desconhecido", .unsure)
         }
         return Row(
             id: rowId(worktree), kind: .worktree, title: worktree.title,
-            detail: detail, tone: tone, presence: tone == .live ? .online : nil, bytes: worktree.diskBytes, provider: .git, help: short(worktree.path) + (worktree.idleTerminals > 0 ? "\n\(terminals) nela" : ""),
+            detail: detail, tone: tone, presence: tone == .live ? .online : nil, bytes: worktree.diskBytes, since: inUse ? nil : worktree.lastTouched, provider: .git, help: short(worktree.path) + (worktree.idleTerminals > 0 ? "\n\(terminals) nela" : ""),
             action: worktree.state.isDisposable ? Action(
                 title: "Apagar", isRecommended: worktree.ignoredFiles.isEmpty && worktree.isLeftover(at: now), confirmation: ignoredWarning(worktree),
                 help: "Move a pasta para a Lixeira. " + (worktree.branch == nil ? "Os commits já estão na main" : "A branch continua") + " e dá para restaurar." + (worktree.idleTerminals > 0 ? " Fica aberto: \(terminals)." : "")

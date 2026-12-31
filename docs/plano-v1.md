@@ -184,6 +184,8 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 | Aviso de quem está crescendo | `Growth.swift`, `Board.swift` | Vazamento lento aparece; pico, abertura e crescimento pequeno não |
 | Portas em uso, com o botão de quem ocupa cada uma | `ListeningPorts.swift`, `PortUse.swift`, `Board.swift`, `RondaMonitor.swift` | A porta de um container para o container, a de um comando encerra o comando, e a sessão continua aberta |
 | Regras de limpeza, na tela e pela conversa | `CleaningRules.swift`, `DockerTraffic.swift`, `RulesView.swift`, `Conversation.swift` | Stack usada só pelo navegador não entra num prazo curto; projeto poupado não é sugerido; a IA propõe e só o clique grava |
+| Fila de trabalho esquecido | `WorktreeFacts.swift`, `Board.swift` | A data vem do git e dos arquivos, em repositório temporário |
+| Métrica diária gravada pelo app | `Baseline.swift`, `RondaMonitor.swift`, `MetricCard.swift` | Leitura incompleta não grava, e arquivo ilegível é preservado |
 
 ## Revisão
 

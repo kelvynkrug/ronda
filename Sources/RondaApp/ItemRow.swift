@@ -61,7 +61,7 @@ struct ItemRow<Accessory: View>: View {
         .frame(width: 58, alignment: .trailing)
         .opacity(value == nil ? 0 : 1)
         .accessibilityElement()
-        .accessibilityLabel(value.map { $0 == "…" ? "ainda não medido" : $0 + (row.isDisk ? " em disco" : "") } ?? "não se aplica")
+        .accessibilityLabel(value.map { $0 == "…" ? "ainda não medido" : $0 == row.age ? "sem ninguém mexer há \($0)" : $0 + (row.isDisk ? " em disco" : "") } ?? "não se aplica")
     }
 }
 

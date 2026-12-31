@@ -4,9 +4,11 @@ import SwiftUI
 /// O que a Ronda já fez, com o caminho de volta de cada ação.
 struct HistoryView: View {
     let monitor: RondaMonitor
+    var sampleMetric: Baseline.Summary?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            MetricCard(monitor: monitor, sample: sampleMetric)
             if let entries = monitor.history, !entries.isEmpty {
                 ForEach(entries) { row($0) }
             } else {

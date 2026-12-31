@@ -13,6 +13,7 @@ struct PopoverView: View {
     var startsExpanded = false
     @State var screen = Screen.list
     var shownGauge: Meter.Kind?
+    var sampleMetric: Baseline.Summary?
     @State private var hasMoreBelow = false
 
     /// A mesma em todas as telas: a janela da barra de menu não encolhe junto com o conteúdo, e o que sobra dela fica transparente.
@@ -38,7 +39,7 @@ struct PopoverView: View {
                         switch shown {
                         case .worktree: if let review = monitor.review { WorktreeSheet(monitor: monitor, review: review) }
                         case .list: content(board)
-                        case .history: HistoryView(monitor: monitor)
+                        case .history: HistoryView(monitor: monitor, sampleMetric: sampleMetric)
                         case .rules: RulesView(monitor: monitor)
                         case .conversation: ConversationView(monitor: monitor, conversation: conversation)
                         }
@@ -92,11 +93,22 @@ struct PopoverView: View {
             ArrangementBar(monitor: monitor).padding(.bottom, 6)
             ForEach(board.cards) { BatchCard(monitor: monitor, batch: $0) }
             ForEach(board.groups) { GroupView(monitor: monitor, board: board, group: $0, startsExpanded: startsExpanded) }
+            if !board.forgotten.isEmpty { forgotten(board.forgotten) }
             if !board.repeated.isEmpty { repeated(board.repeated) }
             if !board.ports.isEmpty { ports(board.ports) }
             OrphansView(monitor: monitor, orphans: board.orphans, kept: board.kept)
         }
         .padding(EdgeInsets(top: 2, leading: 12, bottom: 12, trailing: 12))
+    }
+
+    @ViewBuilder private func forgotten(_ rows: [Board.Row]) -> some View {
+        let isOpen = startsExpanded || monitor.isExpanded("esquecido", default: false)
+        SectionHeader(title: "Trabalho esquecido", weight: Format.count(rows.count, "worktree", "worktrees"), isExpanded: isOpen) { monitor.setExpanded("esquecido", !isOpen) }
+        if isOpen {
+            Text("Fora da main e sem ninguém mexer há mais de 3 dias, começando pelo mais antigo. Revise para levar para a main, ou apague a pasta.")
+                .font(.system(size: 11.5)).foregroundStyle(Theme.mudo).padding(.horizontal, 10).padding(.bottom, 6)
+            Card { ForEach(rows) { ActionRow(monitor: monitor, row: $0, value: $0.age, share: nil) } }
+        }
     }
 
     @ViewBuilder private func ports(_ rows: [Board.Row]) -> some View {

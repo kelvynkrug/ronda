@@ -16,18 +16,12 @@ public final class RondaMonitor {
     }
     @ObservationIgnored var launch: @MainActor (String) -> Bool = { NSWorkspace.shared.open(URL(fileURLWithPath: $0)) }
     /// O que ocupa espaço fora das worktrees. Só é lido com a tela do disco aberta.
-    public private(set) var disk = DiskInventory()
-    /// Leitura em curso de cada parte. Só a mais nova vale.
-    private var diskReads: [DiskInventory.Source: UUID] = [:]
-    /// Já saiu do disco, e a linha só fica para mostrar o retorno.
-    private var erased: Set<String> = []
-    @ObservationIgnored private let diskCollector: DiskCollector
+    public var disk: DiskInventory { diskTracker.inventory }
+    @ObservationIgnored private let diskTracker: DiskTracker
     /// Lê a última conversa de uma worktree.
     @ObservationIgnored var readPast: @Sendable (String) -> PastConversation? = { PastConversation.latest(in: $0) }
     /// Pastas de configuração das contas do Claude.
     @ObservationIgnored var accountFolders: @MainActor () -> [String] = { SessionCollector.defaultConfigDirs() }
-    /// Lê do que se tratava uma sessão.
-    @ObservationIgnored var readConversation: @Sendable (AgentSession) -> SessionStory? = { SessionStory.read($0) }
     /// Worktree aberta na folha.
     public private(set) var review: Review?
     @ObservationIgnored private var reading: Task<Void, Never>?
@@ -43,35 +37,13 @@ public final class RondaMonitor {
     /// Agrupamento e ordem da lista. A escolha fica guardada.
     public private(set) var arrangement: Arrangement
 
-    /// Linhas abertas. Vale enquanto o popover está na tela: o id leva o pid, que não serve para guardar.
-    private var opened: Set<String> = []
-    /// Do que se tratava cada sessão aberta e as abas de cada navegador aberto. Só para a tela.
-    public private(set) var stories: [String: Story] = [:]
-    public private(set) var tabs: [String: Tabs] = [:]
-
-    public struct Story: Sendable, Equatable {
-        /// `nil` quando não há conversa que a Ronda saiba ler.
-        public var story: SessionStory?
-        public var folder: String?
-        public var isReading = true
-        fileprivate var lastActivity: Date?
-        fileprivate var isBusy = true
+    @ObservationIgnored private let openRows = OpenRows()
+    var readConversation: @Sendable (AgentSession) -> SessionStory? {
+        get { openRows.readConversation }
+        set { openRows.readConversation = newValue }
     }
-
-    public struct Tabs: Sendable, Equatable {
-        public enum State: Sendable, Equatable {
-            /// O macOS ainda vai pedir a permissão.
-            case locked
-            case reading
-            case ready(BrowserListing)
-            case failed(String)
-        }
-        public var browser: String
-        public var state: State
-        fileprivate var pid: Int32
-        fileprivate var readAt = Date.distantPast
-        fileprivate var isBusy = false
-    }
+    public var stories: [String: Story] { openRows.stories }
+    public var tabs: [String: Tabs] { openRows.tabs }
 
     public struct Reading: Sendable, Equatable { public var at: Date; public var percent: Double }
 
@@ -90,7 +62,6 @@ public final class RondaMonitor {
 
     @ObservationIgnored private let baseline: Baseline.Recorder
     @ObservationIgnored private var recordsBaseline = false
-    @ObservationIgnored private var checkedDocker = false
     @ObservationIgnored private let builder: SnapshotBuilder
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var actions: Actions
@@ -102,11 +73,9 @@ public final class RondaMonitor {
     @ObservationIgnored private var batches: [String: Batch] = [:]
     @ObservationIgnored private var dismissals: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var scan: WorktreeScan?
-    @ObservationIgnored private var inventory: DockerCollector.Inventory?
-    @ObservationIgnored private var usage: [String: DockerCollector.Usage] = [:]
+    @ObservationIgnored private let docker: DockerTracker
     @ObservationIgnored private var idle = IdleTracker()
     @ObservationIgnored private var growth = GrowthTracker()
-    @ObservationIgnored private var stacks = StackTracker()
     @ObservationIgnored private var snapshot: Snapshot?
     @ObservationIgnored private var loops: [Task<Void, Never>] = []
     @ObservationIgnored private var isOpen = false
@@ -142,8 +111,8 @@ public final class RondaMonitor {
 
     /// Só um prazo curto depende da rede dos containers.
     private func readTraffic() async {
-        guard rules.stackHours < CleaningRules.usual, let list = inventory?.stacks(usage: [:]), !list.isEmpty, let socket = await DockerTraffic.socket(shell: builder.shell) else { return }
-        stacks.read(await DockerTraffic.collect(ids: list.flatMap(\.containers).map(\.id), socket: socket), of: list, at: Date())
+        guard rules.stackHours < CleaningRules.usual else { return }
+        await docker.readTraffic()
     }
 
     private static let sectionsKey = "secoesAbertas"
@@ -170,7 +139,8 @@ public final class RondaMonitor {
     public init(builder: SnapshotBuilder = SnapshotBuilder(), defaults: UserDefaults = .standard, history: History = History()) {
         self.builder = builder
         baseline = Baseline.Recorder(directory: history.directory)
-        diskCollector = DiskCollector(shell: builder.shell, usage: builder.disk, roots: builder.roots)
+        docker = DockerTracker(shell: builder.shell)
+        diskTracker = DiskTracker(collector: DiskCollector(shell: builder.shell, usage: builder.disk, roots: builder.roots))
         // Fila própria: parar 12 containers não pode segurar as leituras da tela.
         actions = Actions(shell: Shell(tools: builder.shell.tools), history: history, pullRequests: builder.pullRequests)
         actions.disk.roots = builder.roots
@@ -201,7 +171,7 @@ public final class RondaMonitor {
     public func setOpen(_ open: Bool) {
         guard open != isOpen else { return }
         isOpen = open
-        if !open { (opened, stories, tabs) = ([], [:], [:]) }
+        if !open { openRows.closeAll() }
         if !open { (questions.keys + batches.values.filter { $0.phase == .confirming }.map(\.id)).forEach(dismiss) }
         // Ao abrir, a ordem volta a ser por peso; depois disso as linhas ficam no lugar.
         if open { redraw(keepingOrder: !(activities.isEmpty && batches.isEmpty)) }
@@ -227,7 +197,7 @@ public final class RondaMonitor {
     private func run(open: Bool) {
         loops.forEach { $0.cancel() }
         loops = open
-            ? [every(2) { await $0.sample() }, every(10) { await $0.readContainers() }, every(60) { await $0.scanAndFetch() }, every(300) { await $0.readTraffic() }, followDocker()]
+            ? [every(2) { await $0.sample() }, every(10) { await $0.docker.readContainers() }, every(60) { await $0.scanAndFetch() }, every(300) { await $0.readTraffic() }, docker.follow()]
             : [every(60) { await $0.sample() }, every(300) { await $0.readDocker() }]
     }
 
@@ -261,13 +231,13 @@ public final class RondaMonitor {
         // Fechado, nada mais refaz a varredura, e o registro do dia repetiria a contagem antiga.
         if scan.map({ recordsBaseline && !isOpen && Date().timeIntervalSince($0.at) > Baseline.interval }) ?? true { await scanWorktrees() }
         guard let scan else { return }
-        let complete = recordsBaseline && checkedDocker && !isScanning && scan.isComplete
-        var fresh = await builder.sample(scan, stacks: inventory?.stacks(usage: usage))
+        let complete = recordsBaseline && docker.hasChecked && !isScanning && scan.isComplete
+        var fresh = await builder.sample(scan, stacks: docker.stacks)
         // Uma amostra pedida antes pode terminar depois, e não pode sobrescrever a mais nova.
         if let snapshot, snapshot.generatedAt > fresh.generatedAt { return }
         idle.update(&fresh)
         growth.update(&fresh)
-        stacks.mark(&fresh)
+        docker.mark(&fresh)
         #if DEBUG
         if showsSampleGrowth, !fresh.apps.isEmpty { fresh.apps[0].growth = Growth(bytes: 1_200 << 20, since: fresh.generatedAt - 2 * 3600) }
         #endif
@@ -277,7 +247,7 @@ public final class RondaMonitor {
 
     private func redraw(keepingOrder: Bool = true) {
         guard let snapshot else { return }
-        board = Board(snapshot, arrangement: arrangement, keeping: kept, holding: Set(activities.keys), batches: batches, open: opened, previous: keepingOrder ? board : nil)
+        board = Board(snapshot, arrangement: arrangement, keeping: kept, holding: Set(activities.keys), batches: batches, open: openRows.ids, previous: keepingOrder ? board : nil)
     }
 
     // MARK: ações
@@ -320,7 +290,7 @@ public final class RondaMonitor {
         if let item = disk.item(id) { return diskRow(item) }
         if let row = Board.inner(id, snapshot) { return row }
         if let row = (board.map { $0.repeated + $0.ports } ?? []).first(where: { $0.id == id }) { return row }
-        guard var row = Board.catalog(snapshot).first(where: { $0.row.id == id }).map({ Board.opened($0.row, snapshot, opened) }) else { return nil }
+        guard var row = Board.catalog(snapshot).first(where: { $0.row.id == id }).map({ Board.opened($0.row, snapshot, openRows.ids) }) else { return nil }
         // Os itens de dentro vêm da lista, que os mantém no lugar e segura o que tem retorno na tela.
         if let shown = board?.groups.lazy.flatMap({ $0.rows + $0.quiet }).first(where: { $0.id == id }) { row.parts = shown.parts }
         return row
@@ -328,7 +298,7 @@ public final class RondaMonitor {
 
     // MARK: disco
 
-    public func diskRows(_ source: DiskInventory.Source) -> [Board.Row] { disk[source].filter { !erased.contains($0.id) || activities[$0.id] != nil }.map(diskRow) }
+    public func diskRows(_ source: DiskInventory.Source) -> [Board.Row] { diskTracker.items(source, keeping: { self.activities[$0] != nil }).map(diskRow) }
 
     private func diskRow(_ item: DiskItem) -> Board.Row { Board.row(item, restorable: restorableInTrash, xcode: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.dt.Xcode")?.path }, Date()) }
 
@@ -339,33 +309,10 @@ public final class RondaMonitor {
         }.count
     }
 
-    public var isReadingDisk: Bool { !diskReads.isEmpty }
+    public var isReadingDisk: Bool { diskTracker.isReading }
 
-    /// Cada parte aparece assim que chega: a Lixeira demora bem mais que o resto.
-    /// `fresh` vale mais que a leitura em curso da mesma parte, que pode ter começado antes de algo sair.
     public func readDisk(_ sources: [DiskInventory.Source] = DiskInventory.Source.allCases, fresh: Bool = false) async {
-        let sources = sources.filter { fresh || diskReads[$0] == nil }, read = UUID()
-        for source in sources { diskReads[source] = read }
-        await withTaskGroup(of: (DiskInventory.Source, [DiskItem]?).self) { [diskCollector] group in
-            for source in sources { group.addTask { (source, await diskCollector.read(source, fresh: fresh)) } }
-            for await (source, result) in group where diskReads[source] == read {
-                diskReads[source] = nil
-                merge(source, result)
-            }
-        }
-    }
-
-    private func merge(_ source: DiskInventory.Source, _ result: [DiskItem]?) {
-        guard let result else {
-            disk.items[source] = nil
-            disk.failed.insert(source)
-            return
-        }
-        // O que saiu e ainda tem retorno na tela fica até ele sumir.
-        let found = Set(result.map(\.id)), held = disk[source].filter { !found.contains($0.id) && activities[$0.id] != nil }
-        erased = erased.subtracting(found).union(held.map(\.id))
-        disk.items[source] = result + held
-        disk.failed.remove(source)
+        await diskTracker.read(sources, fresh: fresh) { self.activities[$0] != nil }
     }
 
     // MARK: linhas abertas
@@ -373,37 +320,21 @@ public final class RondaMonitor {
     /// O Docker e o segundo plano são sempre os mesmos, então a escolha deles fica guardada.
     private static func isLasting(_ row: Board.Row) -> Bool { row.kind == .background }
 
-    public func isOpen(_ row: Board.Row) -> Bool { Self.isLasting(row) ? isExpanded(row.id, default: false) : opened.contains(row.id) }
+    public func isOpen(_ row: Board.Row) -> Bool { Self.isLasting(row) ? isExpanded(row.id, default: false) : openRows.ids.contains(row.id) }
 
     /// Clique na linha: abre ou fecha o que há dentro. A worktree abre a folha dela.
     public func toggle(_ row: Board.Row) {
         if row.kind == .worktree { return review(row.id) }
         guard row.opens else { return }
         if Self.isLasting(row) { return setExpanded(row.id, !isOpen(row)) }
-        if opened.remove(row.id) != nil { (stories[row.id], tabs[row.id]) = (nil, nil) } else { opened.insert(row.id) }
+        openRows.toggle(row.id)
         redraw()
         followOpened()
     }
 
     private func followOpened() {
-        guard let snapshot, !opened.isEmpty else { return }
-        for session in snapshot.projects.flatMap(\.sessions) where opened.contains(Board.rowId(session)) { readStory(session) }
-        for app in snapshot.apps where opened.contains(Board.rowId(app)) && app.bundleId.map(BrowserTabs.supported.contains) == true { readTabs(app) }
-    }
-
-    /// Só relê quando a conversa andou.
-    private func readStory(_ session: AgentSession) {
-        let id = Board.rowId(session), known = stories[id]
-        guard known == nil || (known?.isBusy == false && known?.lastActivity != session.lastActivity) else { return }
-        stories[id] = Story(story: known?.story, folder: session.cwd ?? session.projectDirectory, isReading: known == nil, lastActivity: session.lastActivity)
-        let read = readConversation
-        Task {
-            let story = await Task.detached(priority: .userInitiated) { read(session) }.value
-            guard opened.contains(id) else { return }
-            stories[id]?.story = story
-            stories[id]?.isReading = false
-            stories[id]?.isBusy = false
-        }
+        guard let snapshot else { return }
+        openRows.follow(snapshot, actions.tabs) { self.activities[$0] != nil }
     }
 
     public func revealFolder(of row: Board.Row) {
@@ -411,45 +342,8 @@ public final class RondaMonitor {
         if !reveal(folder) { finish(.failed("a pasta não existe mais"), on: row.id) }
     }
 
-    private static let tabsInterval: TimeInterval = 4
-
-    private func readTabs(_ app: MachineApp) {
-        let id = Board.rowId(app), known = tabs[id]
-        guard known?.isBusy != true, Date().timeIntervalSince(known?.readAt ?? .distantPast) >= Self.tabsInterval else { return }
-        // Sem a permissão, quem decide pedir é o usuário, no botão.
-        if known?.state == .locked { return }
-        tabs[id] = known ?? Tabs(browser: app.name, state: .reading, pid: app.pid)
-        let permission = actions.tabs.permission
-        loadTabs(id) { await Task.detached { permission(app.pid) }.value }
-    }
-
-    /// O macOS mostra o pedido dele, uma vez.
     public func unlockTabs(_ id: String) {
-        guard tabs[id]?.isBusy == false else { return }
-        tabs[id]?.state = .reading
-        loadTabs(id) { .granted }
-    }
-
-    private func loadTabs(_ id: String, _ permission: @escaping @Sendable () async -> BrowserTabs.Permission) {
-        guard let pid = tabs[id]?.pid else { return }
-        tabs[id]?.isBusy = true
-        Task {
-            let state: Tabs.State
-            switch await permission() {
-            case .unasked: state = .locked
-            case .denied: state = .failed(BrowserTabs.deniedText)
-            case .granted: do { state = .ready(try await actions.tabs.list(pid)) } catch { state = .failed((error as? ActionError)?.message ?? error.localizedDescription) }
-            }
-            guard var current = tabs[id] else { return }
-            if case .ready(var fresh) = state, case .ready(let old) = current.state {
-                // A aba recém-fechada fica até o retorno sair da tela.
-                let present = Set(fresh.tabs.map(\.id))
-                for (index, tab) in old.tabs.enumerated() where !present.contains(tab.id) && activities[Self.tabRow(tab, id)] != nil { fresh.tabs.insert(tab, at: min(index, fresh.tabs.count)) }
-                current.state = .ready(fresh)
-            } else { current.state = state }
-            (current.isBusy, current.readAt) = (false, Date())
-            tabs[id] = current
-        }
+        openRows.unlock(id, actions.tabs) { self.activities[$0] != nil }
     }
 
     #if DEBUG
@@ -665,7 +559,7 @@ public final class RondaMonitor {
         dismissals.removeValue(forKey: batch.id)?.cancel()
         var batch = batch
         batch.steps = batch.included
-        let taken = Set(batch.steps.map(\.id).filter(isBusy))
+        let taken = Set(batch.steps.map(\.id).filter(locks.isBusy))
         if !taken.isEmpty {
             // Na tarefa um passo depende do outro, então ela espera inteira.
             batch.leave(batch.canChoose ? taken : Set(batch.steps.map(\.id)), "já está em andamento")
@@ -689,38 +583,7 @@ public final class RondaMonitor {
         }
     }
 
-    /// O item já está numa ação própria ou num lote em andamento.
-    private func isBusy(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) || clashesWithDocker(id) || clashesWithOwner(id) }
-
-    /// A linha de fora e os itens de dentro dela não podem ser encerrados ao mesmo tempo.
-    private func clashesWithOwner(_ id: String) -> Bool {
-        func isMoving(_ other: String) -> Bool { activities[other]?.isBusy == true || isInRunningBatch(other) || reached.contains { $0.key != id && $0.value.contains(other) } }
-        if reached.contains(where: { $0.key != id && $0.value.contains(id) }) { return true }
-        if let snapshot, let command = snapshot.repeatedCommands.first(where: { Board.rowId($0) == id }) {
-            return snapshot.copies(of: command).contains { isMoving($0.item.id) || isMoving($0.item.owner) }
-        }
-        if let owner = snapshot?.portOwner(id) { return isMoving(owner) || clashesWithOwner(owner) || clashesWithDocker(owner) }
-        if let item = snapshot?.process(id) { return isMoving(item.owner) }
-        if let found = snapshot?.container(id) { return isMoving(Board.rowId(found.stack)) }
-        if snapshot?.inside[id]?.contains(where: { isMoving($0.id) }) == true { return true }
-        guard let stack = snapshot?.projects.lazy.flatMap(\.stacks).first(where: { Board.rowId($0) == id }) else { return false }
-        return stack.containers.contains { isMoving(Board.rowId($0)) }
-    }
-
-    private var isDockerBusy: Bool { [Board.dockerId, Board.dockerMemoryId].contains { activities[$0]?.isBusy == true } }
-
-    /// Reiniciar o Docker sobe o que estava no ar no começo. Uma stack parada no meio disso voltaria, então um espera o outro.
-    private func clashesWithDocker(_ id: String) -> Bool {
-        let whole = [Board.dockerId, Board.dockerMemoryId]
-        func isStack(_ id: String) -> Bool { id.hasPrefix("stack|") || id.hasPrefix("container|") }
-        // Sem o Docker respondendo não há como ver se uma stack usa a pasta, e ela voltaria com a pasta na Lixeira.
-        if id.hasPrefix("worktree|") || id.hasPrefix("disk|image|") { return isDockerBusy }
-        guard whole.contains(id) || isStack(id) else { return false }
-        let others = activities.filter { $0.value.isBusy }.map(\.key) + reached.values.flatMap(\.self) + batches.values.filter { $0.phase == .running }.flatMap(\.covered)
-        return others.contains { $0 != id && (whole.contains($0) || (whole.contains(id) && isStack($0))) }
-    }
-
-    private func isInRunningBatch(_ id: String) -> Bool { batches.values.contains { $0.phase == .running && $0.covered.contains(id) } }
+    private var locks: ActionLocks { ActionLocks(activities: activities, reached: reached, batches: batches, snapshot: snapshot) }
 
     private func show(_ batch: Batch) {
         batches[batch.id] = batch
@@ -748,10 +611,11 @@ public final class RondaMonitor {
     /// `idleFor` é o prazo curto pelo qual a stack aparece como parada, conferido de novo antes de parar.
     private func perform(_ target: ActionTarget, accepted: String?, idleFor limit: TimeInterval? = nil, on id: String) {
         guard activities[id]?.isBusy != true else { return }
-        guard !isInRunningBatch(id) else { return finish(.failed("já está em andamento"), on: id) }
+        let locks = locks
+        guard !locks.isInRunningBatch(id) else { return finish(.failed("já está em andamento"), on: id) }
         var isTrashingFolder: Bool { if case .folder = target { true } else { false } }
-        guard !clashesWithDocker(id), !(isTrashingFolder && isDockerBusy) else { return finish(.failed("há outra ação em curso no Docker, espere ela terminar"), on: id) }
-        guard !clashesWithOwner(id) else { return finish(.failed("há outra ação em curso nele, espere ela terminar"), on: id) }
+        guard !locks.clashesWithDocker(id), !(isTrashingFolder && locks.isDockerBusy) else { return finish(.failed("há outra ação em curso no Docker, espere ela terminar"), on: id) }
+        guard !locks.clashesWithOwner(id) else { return finish(.failed("há outra ação em curso nele, espere ela terminar"), on: id) }
         show(.running("Conferindo"), on: id)
         if case .copies(_, let items) = target { reached[id] = Set(items.flatMap { [$0.id, $0.owner] }) }
         if let owner = snapshot?.portOwner(id) { reached[id] = [owner] }
@@ -809,7 +673,7 @@ public final class RondaMonitor {
     }
 
     private func reloadDisk(_ item: DiskItem) async {
-        if case .done = activities[item.id] { erased.insert(item.id) }
+        if case .done = activities[item.id] { diskTracker.markErased(item.id) }
         let source: DiskInventory.Source = switch item.kind { case .simulator: .simulators; case .image: .images; case .npmCache: .npm; case .runtime: .runtimes; case .trash: .trash }
         async let reading: Void = readDisk([source], fresh: true)
         await readHistory()
@@ -847,28 +711,8 @@ public final class RondaMonitor {
         if await builder.fetchRemotes() { await scanWorktrees() }
     }
 
-    private func readContainers() async {
-        inventory = await DockerCollector.inventory(shell: builder.shell)
-        checkedDocker = true
-    }
-
     private func readDocker() async {
-        await readContainers()
-        guard let inventory else { return }
-        // Leitura que falhou vem vazia: a anterior continua valendo.
-        let fresh = await DockerCollector.usage(of: inventory, shell: builder.shell)
-        if !fresh.isEmpty { usage = fresh }
+        await docker.read()
         await readTraffic()
-    }
-
-    private func followDocker() -> Task<Void, Never> {
-        let shell = builder.shell
-        return Task { [weak self] in
-            // O fluxo acaba se o Docker parar, então tenta de novo para o caso de ele voltar.
-            while !Task.isCancelled {
-                for await line in DockerCollector.liveUsage(shell: shell) { self?.usage.merge(DockerCollector.parseStats(line)) { $1 } }
-                try? await Task.sleep(for: .seconds(10))
-            }
-        }
     }
 }

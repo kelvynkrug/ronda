@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import RondaEngine
 
@@ -77,4 +78,13 @@ final class GitSandbox: Sendable {
 /// Preferências numa pasta temporária: com um nome simples, cada teste deixaria um arquivo em `~/Library/Preferences`.
 func testDefaults() throws -> UserDefaults {
     try #require(UserDefaults(suiteName: FileManager.default.temporaryDirectory.appendingPathComponent("ronda-teste-" + UUID().uuidString).path))
+}
+
+/// Se a tela que leu isto seria avisada da mudança.
+@MainActor func warns(_ read: () -> Void, after change: () async throws -> Void) async rethrows -> Bool {
+    final class Flag: @unchecked Sendable { var isOn = false }
+    let flag = Flag()
+    withObservationTracking(read) { flag.isOn = true }
+    try await change()
+    return flag.isOn
 }

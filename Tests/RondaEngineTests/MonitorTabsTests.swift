@@ -53,6 +53,15 @@ struct MonitorTabsTests {
         try #require(condition())
     }
 
+    /// O estado das linhas abertas mora num objeto próprio, e a tela só redesenha se ele também avisar.
+    @Test func screenIsWarnedOfOpenRows() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (monitor, _, id) = try open(.granted)
+        #expect(try await warns({ _ = monitor.tabs[id] }) { try await waitFor { if case .ready = monitor.tabs[id]?.state { true } else { false } } })
+        let row = try #require(monitor.row(id))
+        #expect(await warns({ _ = monitor.isOpen(row) }) { monitor.toggle(row) })
+    }
+
     @Test func listsOnlyAfterUnlock() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let (monitor, _, id) = try open(.unasked)

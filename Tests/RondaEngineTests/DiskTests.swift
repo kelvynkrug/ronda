@@ -248,7 +248,9 @@ struct DiskTests {
         """)
         let monitor = RondaMonitor(builder: SnapshotBuilder(roots: [root.path], shell: shell), defaults: try #require(UserDefaults(suiteName: root.lastPathComponent)), history: History(directory: root.appendingPathComponent("historico")))
         monitor.present(Snapshot(generatedAt: .now, memory: SystemMemory(totalBytes: 1, usedBytes: 1, swapUsedBytes: 0, pressure: .normal), projects: [], repeatedCommands: [], orphans: [], warnings: []))
-        await monitor.readDisk([.images])
+        // O estado do disco mora num objeto próprio, e a tela só redesenha se ele também avisar.
+        #expect(await warns({ _ = monitor.diskRows(.images) }) { await monitor.readDisk([.images]) })
+        #expect(await warns({ _ = monitor.isReadingDisk }) { await monitor.readDisk([.images]) })
         let id = try #require(monitor.diskRows(.images).first?.id)
         #expect(monitor.diskRows(.images).count == 1)
 

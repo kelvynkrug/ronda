@@ -1,4 +1,5 @@
 import RondaEngine
+import RondaPanel
 import SwiftUI
 
 struct RulesHeader: View {
@@ -7,7 +8,7 @@ struct RulesHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             CircleButton(symbol: "chevron.left", label: "Voltar", hint: "Voltar (Esc)", action: back).keyboardShortcut(.cancelAction)
-            Text("Regras de limpeza").font(Theme.rounded(15)).accessibilityAddTraits(.isHeader)
+            Text("Ajustes").font(Theme.rounded(15)).accessibilityAddTraits(.isHeader)
             Spacer()
         }
         .padding(EdgeInsets(top: 11, leading: 10, bottom: 6, trailing: 10))
@@ -17,9 +18,12 @@ struct RulesHeader: View {
 /// Quando algo parado entra na sugestão de limpeza.
 struct RulesView: View {
     let monitor: RondaMonitor
+    let panel: Panel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            PanelCard(panel: panel)
+            Text("Regras de limpeza").font(Theme.rounded(13)).padding(EdgeInsets(top: 18, leading: 10, bottom: 2, trailing: 10)).accessibilityAddTraits(.isHeader)
             note("Dizem quando algo entra em “Dá para liberar”. Nada sai sem o seu clique.").padding(.bottom, 10)
             VStack(spacing: 6) {
                 LimitCard(icon: "terminal", title: "Sessões", detail: "Contando da última atividade.", hours: monitor.rules.sessionHours) { monitor.change(.sessions(hours: $0)) }

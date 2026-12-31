@@ -34,6 +34,7 @@ struct Actions: Sendable {
     var processes = ProcessActions()
     var tabs: BrowserTabs
     var disk: DiskActions
+    var origin = Origin.mac
 
     init(shell: Shell = Shell(), history: History, worktrees: WorktreeActions? = nil, pullRequests: PullRequests? = nil) {
         self.history = history
@@ -51,6 +52,7 @@ struct Actions: Sendable {
     /// `accepted` é a pergunta que o usuário confirmou, ou `nil` se nada foi perguntado.
     /// `idleFor` recusa a sessão ou a stack que voltou a ser usada depois de listada como parada por esse prazo.
     func perform(_ target: ActionTarget, accepted: String?, idleFor limit: TimeInterval? = nil, progress: @escaping Progress) async throws -> HistoryEntry {
+        try refuseCuttingAccess(target)
         switch target {
         case .stack(let shown):
             let running = try await stacks.check(shown, accepted: accepted), containers = running.map(\.id)
@@ -202,8 +204,9 @@ struct Actions: Sendable {
 
     /// Nada é executado antes de o registro estar no disco.
     private func record(_ entry: HistoryEntry, _ work: (_ save: @Sendable (Undo) async throws -> Void) async throws -> Void) async throws -> HistoryEntry {
-        let history = history, first = entry
         var entry = entry
+        if origin == .phone { entry.isRemote = true }
+        let history = history, first = entry
         do { try await history.add(entry) } catch { throw ActionError("não foi possível gravar o histórico, nada foi feito") }
         do {
             try await work { undo in

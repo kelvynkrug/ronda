@@ -52,7 +52,7 @@ struct HistoryView: View {
     }
 
     private func detail(_ entry: HistoryEntry) -> String {
-        let when = ["há " + Format.elapsed(from: entry.date, to: Date()), entry.project].compactMap(\.self).joined(separator: " · ")
+        let when = ["há " + Format.elapsed(from: entry.date, to: Date()), entry.project, entry.isRemote == true ? "pelo iPhone" : nil].compactMap(\.self).joined(separator: " · ")
         return switch entry.state {
         case .undone: "\(when) · desfeita"
         case .failed: "\(when) · falhou: \(entry.detail)"

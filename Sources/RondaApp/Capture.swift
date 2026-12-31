@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import RondaEngine
+import RondaPanel
 import SwiftUI
 
 /// Desenha o popover com os dados reais num PNG, sem abrir nada na tela. Só consulta a rede com `--avisos` e `--pergunta`. Só existe no build de depuração.
@@ -69,7 +70,7 @@ import SwiftUI
                 if CommandLine.arguments.contains("--imagens") { monitor.diskRows(.images).forEach { print($0.tone == .attention ? "pedida" : "livre", $0.title, $0.detail) } }
                 if let title = option("--disco"), let row = DiskInventory.Source.allCases.flatMap(monitor.diskRows).first(where: { $0.title == title }) { monitor.act(on: row.id) }
             }
-            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : CommandLine.arguments.contains("--disco") ? .disk : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init), sampleMetric: CommandLine.arguments.contains("--metrica") ? sampleMetric : nil))
+            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, panel: samplePanel(monitor), height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : CommandLine.arguments.contains("--disco") ? .disk : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init), sampleMetric: CommandLine.arguments.contains("--metrica") ? sampleMetric : nil))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host
@@ -100,6 +101,13 @@ import SwiftUI
         try? Data("#!/bin/sh\necho '{\"tabs\":[\(tabs)],\"hidden\":1}'\n".utf8).write(to: file)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         return file.path
+    }
+
+    /// Nunca liga de verdade: só mostra cada situação do cartão.
+    private static func samplePanel(_ monitor: RondaMonitor) -> Panel {
+        let panel = Panel(monitor: monitor)
+        if let state = option("--painel") { panel.useSample(state) }
+        return panel
     }
 
     private static func option(_ name: String) -> String? {

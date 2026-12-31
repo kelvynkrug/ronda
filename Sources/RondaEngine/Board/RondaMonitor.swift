@@ -66,7 +66,16 @@ public final class RondaMonitor {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var actions: Actions
     /// O item e a pergunta que estão na tela. A confirmação vale para eles, e não para o que o item virou depois.
-    @ObservationIgnored private var questions: [String: (target: ActionTarget, text: String)] = [:]
+    @ObservationIgnored private var questions: [String: Question] = [:]
+
+    private struct Question {
+        var target: ActionTarget
+        /// Texto que a ação confere de novo. `nil` quando ela não perguntaria nada no Mac.
+        var accepted: String?
+        var idleFor: TimeInterval?
+        var origin: Origin
+        let number = UUID()
+    }
     /// Linhas mexidas por outra: as cópias de um MCP e quem está numa porta. No meio da ação elas já podem ter saído da lista.
     @ObservationIgnored private var reached: [String: Set<String>] = [:]
     /// Lotes em confirmação, em andamento ou recém-terminados. A tela os recebe pelo quadro.
@@ -78,7 +87,9 @@ public final class RondaMonitor {
     @ObservationIgnored private var growth = GrowthTracker()
     @ObservationIgnored private var snapshot: Snapshot?
     @ObservationIgnored private var loops: [Task<Void, Never>] = []
-    @ObservationIgnored private var isOpen = false
+    /// Telas abertas agora. O popover pode avisar mais de uma vez que fechou.
+    @ObservationIgnored private var viewers: Set<Origin> = []
+    var isOpen: Bool { !viewers.isEmpty }
     @ObservationIgnored private var needsRescan = false
 
     private static let keptKey = "orfaosMantidos"
@@ -168,14 +179,17 @@ public final class RondaMonitor {
         }
     }
 
-    public func setOpen(_ open: Bool) {
-        guard open != isOpen else { return }
-        isOpen = open
-        if !open { openRows.closeAll() }
-        if !open { (questions.keys + batches.values.filter { $0.phase == .confirming }.map(\.id)).forEach(dismiss) }
+    public func setOpen(_ open: Bool, on viewer: Origin = .mac) {
+        guard open != viewers.contains(viewer) else { return }
+        let wasOpen = isOpen
+        if open { viewers.insert(viewer) } else { viewers.remove(viewer) }
+        // Linhas abertas e lotes só existem no popover.
+        if !open, viewer == .mac { openRows.closeAll() }
+        // Cada tela leva as próprias perguntas ao sair.
+        if !open { (questions.filter { $0.value.origin == viewer }.map(\.key) + (viewer == .mac ? batches.values.filter { $0.phase == .confirming }.map(\.id) : [])).forEach(dismiss) }
         // Ao abrir, a ordem volta a ser por peso; depois disso as linhas ficam no lugar.
-        if open { redraw(keepingOrder: !(activities.isEmpty && batches.isEmpty)) }
-        run(open: open)
+        if open, viewer == .mac || !wasOpen { redraw(keepingOrder: !(activities.isEmpty && batches.isEmpty)) }
+        if isOpen != wasOpen { run(open: isOpen) }
     }
 
     public func refresh() {
@@ -254,7 +268,8 @@ public final class RondaMonitor {
 
     /// Primeiro clique: pergunta quando há risco, senão já executa.
     /// A pergunta e o alvo saem do mesmo retrato, o de agora: a linha clicada pode ser de antes, como numa resposta da IA.
-    public func act(on id: String) {
+    /// Pelo celular só o botão cheio age num toque, e só se ele ainda for o que estava lá (`seen`): a tela pode estar atrasada.
+    public func act(on id: String, from origin: Origin = .mac, seen: String? = nil) {
         guard activities[id]?.isBusy != true else { return }
         guard let snapshot, let row = row(id), let action = row.action else { return finish(.failed("o item não existe mais"), on: id) }
         switch action.effect {
@@ -266,8 +281,11 @@ public final class RondaMonitor {
         case .end: break
         }
         guard let target = disk.item(id).map(ActionTarget.disk) ?? snapshot.target(of: row) else { return finish(.failed("o item não existe mais"), on: id) }
-        if let question = action.confirmation { return ask(question, target, on: id) }
-        perform(target, accepted: nil, idleFor: snapshot.shortLimit(of: target), on: id)
+        if origin == .phone, let refusal = target.remoteRefusal { return finish(.note(refusal), on: id, after: 60) }
+        if let question = action.confirmation { return ask(question, target, from: origin, on: id) }
+        let limit = snapshot.shortLimit(of: target)
+        if origin == .phone, !(action.isRecommended && seen == action.title) { return show(Question(target: target, idleFor: limit, origin: origin), "\(action.title) \(row.title)?", on: id) }
+        perform(target, accepted: nil, idleFor: limit, from: origin, on: id)
     }
 
     /// A lixeira ao lado do botão da worktree. Sempre pergunta, ou diz por que não dá.
@@ -280,7 +298,31 @@ public final class RondaMonitor {
 
     public func confirm(_ id: String) {
         guard let question = questions.removeValue(forKey: id) else { return dismiss(id) }
-        perform(question.target, accepted: question.text, on: id)
+        perform(question.target, accepted: question.accepted, idleFor: question.idleFor, on: id)
+    }
+
+    /// Do celular só vale a pergunta que ele abriu e ainda mostra. `false` quando ela já é outra, ou nenhuma.
+    public func confirm(_ id: String, number: UUID) -> Bool {
+        guard let question = questions[id], question.origin == .phone, question.number == number else { return false }
+        questions[id] = nil
+        perform(question.target, accepted: question.accepted, idleFor: question.idleFor, from: .phone, on: id)
+        return true
+    }
+
+    /// Identifica a pergunta que o celular abriu na linha. A do popover fica só nele.
+    public func phoneQuestion(on id: String) -> UUID? { questions[id].flatMap { $0.origin == .phone ? $0.number : nil } }
+
+    /// O que o celular mostra. Com `previous`, quem já estava na tela fica no lugar.
+    public func phoneBoard(after previous: PhoneBoard? = nil) -> PhoneBoard? {
+        // O quadro muda junto com o retrato, e é ele que avisa a tela.
+        guard board != nil, let snapshot else { return nil }
+        return PhoneBoard(snapshot, activities: activities, previous: previous)
+    }
+
+    /// Do que a linha é feita, sem abri-la no popover.
+    public func parts(of id: String) -> [Board.Row] {
+        guard board != nil, let snapshot, let row = Board.catalog(snapshot).first(where: { $0.row.id == id })?.row else { return [] }
+        return Board.opened(row, snapshot, [id]).parts
     }
 
     /// O item como está agora, onde quer que ele apareça na lista. `nil` quando já não existe.
@@ -503,9 +545,15 @@ public final class RondaMonitor {
         }
     }
 
-    private func ask(_ question: String, _ target: ActionTarget, on id: String) {
-        finish(.confirming(question), on: id, after: 60)
-        questions[id] = (target, question)
+    private func ask(_ question: String, _ target: ActionTarget, from origin: Origin = .mac, on id: String) {
+        show(Question(target: target, accepted: question, origin: origin), question, on: id)
+    }
+
+    private func show(_ question: Question, _ text: String, on id: String) {
+        // Antes do texto, que é o que avisa as telas.
+        questions[id] = question
+        let warning = question.origin == .phone ? question.target.remoteWarning ?? "" : ""
+        finish(.confirming(warning + text), on: id, after: 60)
     }
 
     public func dismiss(_ id: String) {
@@ -594,37 +642,46 @@ public final class RondaMonitor {
     public static func historyRow(_ entry: HistoryEntry) -> String { "historico|\(entry.id)" }
 
     /// `id` é a linha que mostra o andamento: a do próprio item ou a do histórico.
-    public func undo(_ entry: HistoryEntry, on id: String) {
+    public func undo(_ entry: HistoryEntry, on id: String, from origin: Origin = .mac) {
         guard activities[id]?.isBusy != true else { return }
         show(.running(entry.undo.progress), on: id)
         Task {
-            do { finish(.done(try await actions.undo(entry), undo: nil), on: id) } catch {
+            let patience = Self.patience(origin)
+            do {
+                let message = try await actions.undo(entry)
+                finish(.done(message + (origin == .phone && entry.undo.opensOnMac ? " no Mac" : ""), undo: nil), on: id, after: patience)
+            } catch {
                 await readHistory()
                 // Na linha do item o botão some com o aviso, então diz onde ele continua.
-                let canRetry = id != Self.historyRow(entry) && history?.first { $0.id == entry.id }?.canUndo == true
-                finish(Self.failure(error, hint: canRetry ? ". Dá para tentar de novo pelo Histórico" : ""), on: id)
+                let canRetry = origin == .mac && id != Self.historyRow(entry) && history?.first { $0.id == entry.id }?.canUndo == true
+                finish(Self.failure(error, hint: canRetry ? ". Dá para tentar de novo pelo Histórico" : ""), on: id, after: patience)
             }
             await reload(entry.undo)
         }
     }
 
     /// `idleFor` é o prazo curto pelo qual a stack aparece como parada, conferido de novo antes de parar.
-    private func perform(_ target: ActionTarget, accepted: String?, idleFor limit: TimeInterval? = nil, on id: String) {
+    private func perform(_ target: ActionTarget, accepted: String?, idleFor limit: TimeInterval? = nil, from origin: Origin = .mac, on id: String) {
         guard activities[id]?.isBusy != true else { return }
         let locks = locks
         guard !locks.isInRunningBatch(id) else { return finish(.failed("já está em andamento"), on: id) }
         var isTrashingFolder: Bool { if case .folder = target { true } else { false } }
         guard !locks.clashesWithDocker(id), !(isTrashingFolder && locks.isDockerBusy) else { return finish(.failed("há outra ação em curso no Docker, espere ela terminar"), on: id) }
         guard !locks.clashesWithOwner(id) else { return finish(.failed("há outra ação em curso nele, espere ela terminar"), on: id) }
+        // Uma pergunta de outra tela não pode dispensar o retorno desta ação.
+        questions[id] = nil
         show(.running("Conferindo"), on: id)
         if case .copies(_, let items) = target { reached[id] = Set(items.flatMap { [$0.id, $0.owner] }) }
         if let owner = snapshot?.portOwner(id) { reached[id] = [owner] }
-        Task {
+        var actions = actions
+        actions.origin = origin
+        let patience = Self.patience(origin)
+        Task { [actions] in
             do {
                 let entry = try await actions.perform(target, accepted: accepted, idleFor: limit) { await self.show(.running($0), on: id) }
                 reached[id] = nil
                 settled[id] = entry.id
-                finish(.done(entry.detail, undo: entry.undo == .none ? nil : entry), on: id)
+                finish(.done(entry.detail, undo: entry.undo == .none ? nil : entry), on: id, after: patience)
                 if case .disk(let item) = target { return await reloadDisk(item) }
                 // Reiniciar não deixa o que desfazer, mas troca tudo o que se sabia dos containers.
                 if case .restartDocker = target { await readDocker() }
@@ -634,10 +691,10 @@ public final class RondaMonitor {
                 await reload(entry.undo)
             } catch let error as ActionError where error.needsConfirmation || error.question != nil {
                 reached[id] = nil
-                ask(error.question ?? error.message, target, on: id)
+                ask(error.question ?? error.message, target, from: origin, on: id)
             } catch {
                 reached[id] = nil
-                finish(Self.failure(error), on: id)
+                finish(Self.failure(error), on: id, after: patience)
                 if case .disk(let item) = target { return await reloadDisk(item) }
                 if case .tab = target { return await readHistory() }
                 await reload(nil)
@@ -657,6 +714,9 @@ public final class RondaMonitor {
         dismissals.removeValue(forKey: id)?.cancel()
         activities[id] = activity
     }
+
+    /// O celular demora mais a mostrar, e lá o desfazer só existe na própria linha.
+    private static func patience(_ origin: Origin) -> Double { origin == .phone ? 60 : 12 }
 
     /// O retorno sai sozinho depois de um tempo. O histórico continua permitindo desfazer.
     private func finish(_ activity: Activity, on id: String, after seconds: Double = 12) {

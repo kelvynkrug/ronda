@@ -11,6 +11,8 @@ public struct HistoryEntry: Codable, Sendable, Equatable, Identifiable {
     public var detail: String
     public var state = State.running
     public var undo: Undo
+    /// Pedida pelo celular. Ausente nos registros antigos.
+    public var isRemote: Bool?
 
     public init(title: String, detail: String, undo: Undo) {
         self.title = title
@@ -51,6 +53,9 @@ public enum Undo: Codable, Sendable, Equatable {
         case .none: ""
         }
     }
+
+    /// O que volta aparece na tela do Mac, e não na do iPhone.
+    public var opensOnMac: Bool { switch self { case .resumeSession, .openApp: true; default: false } }
 
     public var label: String? {
         switch self {

@@ -1,5 +1,6 @@
 import AppKit
 import RondaEngine
+import RondaPanel
 import SwiftUI
 
 @main
@@ -17,6 +18,7 @@ enum Main {
 struct RondaApp: App {
     @State private var monitor: RondaMonitor
     @State private var conversation: Conversation
+    @State private var panel: Panel
     private let radar = SpinningIcon()
 
     init() {
@@ -25,6 +27,9 @@ struct RondaApp: App {
         let conversation = Conversation(monitor: monitor)
         _monitor = State(initialValue: monitor)
         _conversation = State(initialValue: conversation)
+        let panel = Panel(monitor: monitor)
+        _panel = State(initialValue: panel)
+        panel.resume()
         radar.start()
         // Uma pergunta em curso não pode continuar depois que o app sai.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
@@ -34,7 +39,7 @@ struct RondaApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            PopoverView(monitor: monitor, conversation: conversation)
+            PopoverView(monitor: monitor, conversation: conversation, panel: panel)
                 .background(WindowVisibility { isVisible in
                     monitor.setOpen(isVisible)
                     if !isVisible { HintCenter.shared.reset() }

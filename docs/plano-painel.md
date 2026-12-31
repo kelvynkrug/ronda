@@ -1,0 +1,101 @@
+# Painel da Ronda no iPhone
+
+Data: 31/12/2026. Situação: P0 e P1 entregues, faltando conferir no iPhone Duo. P2 e P3 a fazer.
+
+## Objetivo
+
+Ver o que pesa no Mac e agir pelo iPhone, pela rede do Tailscale, quando não se está na frente dele. O autor trabalha pelo iPhone Duo e escolheu, em 31/12/2026, levar tudo o que o app faz, inclusive o que apaga sem desfazer.
+
+## O que já existe e será reaproveitado
+
+- `RondaEngine` não depende da tela: quadro, perguntas, travas, histórico e conversa ficam no `RondaMonitor` e na `Conversation`.
+- O Mac já publica serviços na tailnet pelo `tailscale serve`.
+
+## Arquitetura
+
+| Peça | Decisão | Motivo |
+|---|---|---|
+| Onde roda | Dentro da Ronda, num alvo novo `RondaPanel`, que depende só do `RondaEngine` | Um segundo processo teria outro monitor, e as travas entre ações não valeriam entre os dois |
+| Estado | O mesmo `RondaMonitor` do popover. O celular é outra janela para ele | Pergunta aberta, ação em curso e retorno são os mesmos nos dois lugares |
+| Servidor | `NWListener` com `requiredLocalEndpoint` em `127.0.0.1:47381`, HTTP/1.1 mínimo, sem dependência | Sem fixar o endereço ele escutaria em todas as redes. Um pedido por conexão, sem `Transfer-Encoding` nem `Content-Length` repetido. Limites: 16 KB de cabeçalho, 64 KB de corpo, 16 conexões, 10 s para o pedido chegar |
+| Publicação | `tailscale serve --https=8445`, porta própria, feita e desfeita pela chave em Ajustes. Se a porta for de outro serviço ou estiver no Funnel, a Ronda não mexe nela | Na 443 podem morar outros serviços do Mac. Mesma origem deixaria uma página de lá chamar o painel |
+| Leitura | Um fluxo por `fetch`, com o retrato da tela aberta assim que ele muda, no máximo 5 por segundo, e um sinal de vida a cada 5 s | `EventSource` não aceita cabeçalho de autorização |
+| Ação | `POST /command` com um comando de uma lista fechada | O celular manda o id da linha, nunca caminho, pid ou texto de comando. Arquivo da folha vai pelo índice |
+| Página | HTML, CSS e JavaScript próprios, sem framework, em `Sources/RondaPanel/Web` | Mesma regra de zero dependência |
+
+### Mais de uma tela olhando
+
+Hoje `setOpen` é um booleano: um popover que fecha limpa as linhas abertas e dispensa as perguntas. Passa a guardar um conjunto de telas (popover, celular), porque o popover avisa que fechou mais de uma vez, e só limpa quando a última sai.
+
+O Mac não percebe que o iPhone foi suspenso. Por isso o fluxo dura 60 s e o celular o renova; sem renovação, a Ronda volta ao ritmo de fundo.
+
+- **Folha da worktree:** é uma só. Todo comando dela leva a worktree e o commit vistos, e é recusado se a folha já for outra.
+- **Linhas abertas:** o celular pede "abrir" ou "fechar", nunca "inverter".
+- **Ordem da lista:** no celular ela não muda enquanto o dedo está na tela.
+- **Rascunho da pergunta à IA:** fica em cada tela. A conversa é a mesma.
+
+## Segurança
+
+O celular passa a encerrar processos e a apagar sem volta, então o painel nasce desligado e só liga na Ronda.
+
+1. **Rede:** escuta só em `127.0.0.1`. Nunca Funnel.
+2. **Pareamento:** a Ronda mostra um código de 8 caracteres, de uso único, que vale 2 minutos e aceita 5 tentativas. O celular recebe um segredo de 256 bits. No Mac fica só o hash, em arquivo 0600. Um aparelho por vez: parear outro desliga o anterior, e "Desparear" vale na hora e derruba o fluxo aberto.
+3. **O segredo vai em `Authorization`, não em cookie.** Cookie não separa por porta e iria junto nos pedidos aos outros serviços deste Mac. Guardado no armazenamento da página, ele é só daquela origem, e outra página não consegue mandá-lo. Por isso o pareamento é feito dentro do app já instalado na tela de início.
+4. **Identidade do Tailscale:** o login do cabeçalho tem de ser o do dono, só como reforço. Qualquer processo do Mac fala com a porta local e pode inventar o cabeçalho. `Host` tem de ser o endereço do painel, com a porta.
+5. **Página:** CSP sem script embutido nem origem externa. Nomes de worktree, títulos de abas e respostas da IA entram só como texto.
+6. **Cache:** `no-store` em tudo o que tem dado. O service worker guarda só a casca do app.
+7. **Rastro:** o histórico marca o que foi feito pelo celular.
+
+Fora do alcance: um programa malicioso rodando neste Mac. Com a Ronda fechada, o endereço continua publicado e sem resposta; desligar a chave é o que o tira do ar.
+
+Com o painel no ar, a Ronda reconfere o Tailscale a cada 5 minutos e publica de novo se precisar. Se algo falhar, tenta sozinha, espaçando até 5 minutos.
+
+## Agir de longe sem errar
+
+- **Pergunta certa:** cada pergunta ganha um número ao nascer. O celular confirma o número que está na tela dele; se a pergunta mudou, nada acontece e a nova aparece.
+- **Botão sem pergunta:** só o botão cheio, que não perde nada, age num toque. O celular manda também o rótulo que viu; se a linha mudou, ou se o botão não é o cheio, a Ronda pergunta.
+- **Rede ruim:** cada comando leva um id. Repetido, devolve o que aconteceu com o primeiro.
+- **Lotes:** pelo celular sempre perguntam, e a confirmação leva os itens vistos. Se a lista mudou, volta a perguntar.
+- **Não cortar o acesso:** o motor passa a saber de onde veio o comando. Vindo do celular, recusa encerrar qualquer processo do Tailscale ou da Ronda. A trava fica em `Actions.perform`, porque o mesmo processo aparece como app, segundo plano, cópia, órfão e dono de porta. O Orca pergunta antes, dizendo que a sessão remota pode cair.
+- **Permissão do navegador:** o macOS a pede na tela do Mac. Sem ela já dada, o celular só explica isso.
+- **O que abre no Mac** (Finder, iTerm, Retomar, Levar para a main): o botão diz "no Mac", e o retorno também.
+
+## Telas
+
+Três tamanhos, sem perder função em nenhum: fechado (466 × 678), aberto em pé (626 × 890) e aberto deitado (890 × 626). O desenho segue o espaço, não o modelo, então serve também para um iPhone comum.
+
+| Situação | Navegação | Conteúdo |
+|---|---|---|
+| Fechado | Na lateral | Uma coluna; o detalhe cobre a lista |
+| Aberto em pé | Barra embaixo | Lista e detalhe |
+| Aberto deitado | Na lateral | Lista e detalhe, com a divisa na dobra |
+
+Alvos de toque de 44 pontos. Sem dica ao passar o mouse: o que ela dizia vai para o detalhe da linha.
+
+## Quando não dá
+
+- **Mac dormindo ou sem rede:** a casca abre e diz desde quando não há resposta. Os últimos números ficam apagados e os botões, travados.
+- **Mac sem reação:** o painel roda nele e para junto. Serve para agir antes.
+
+## Fases
+
+Cada uma termina com suíte verde, `cr`, capturas nos três tamanhos e aprovação para commit.
+
+| Fase | Entrega | Pronto quando |
+|---|---|---|
+| P0 | No motor, sem tela nova: conjunto de telas, número da pergunta, origem do comando e a trava do acesso | O popover se comporta como antes; Tailscale e Ronda são recusados por todos os caminhos |
+| P1 | Servidor, pareamento, liga e desliga na Ronda, tela inicial; encerrar sessão, parar stack e fechar app, com pergunta, retorno e desfazer | Sem parear nada responde, inclusive pelo endereço da rede local; pergunta velha, comando repetido e linha que mudou não agem |
+| P2 | Lista completa por projeto, lotes, histórico, folha da worktree, disco e regras | Folha trocada no popover não recebe comando do celular |
+| P3 | Conversa com a IA, conversas das sessões, abas do navegador; tela para quando o Mac não responde | Título de aba e trecho de conversa não ficam guardados no celular |
+
+A publicação no Tailscale acontece ao fim da P1, quando o autor liga a chave em Ajustes.
+
+## Decisões do autor em 31/12/2026
+
+- Desenho B, "Alívio": abre com quanto dá para soltar sem perder nada, e os botões logo abaixo.
+- Títulos de abas e trechos de conversa podem aparecer na tela do iPhone pareado, sem ser guardados nele. Entra na P3.
+- Commit, instalação e publicação no Tailscale são aprovados a cada etapa.
+
+## Conferir no aparelho
+
+O tamanho real da página no iPhone Duo fechado e aberto, o recorte da câmera no app instalado e o fluxo passando pelo Tailscale sem ficar retido.

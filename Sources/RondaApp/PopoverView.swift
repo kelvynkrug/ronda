@@ -1,4 +1,5 @@
 import RondaEngine
+import RondaPanel
 import SwiftUI
 
 struct PopoverView: View {
@@ -6,6 +7,7 @@ struct PopoverView: View {
 
     let monitor: RondaMonitor
     let conversation: Conversation
+    let panel: Panel
     /// Fixa nas capturas. No app, acompanha a tela.
     var height: CGFloat?
     @State private var available = Self.availableHeight
@@ -41,7 +43,7 @@ struct PopoverView: View {
                         case .worktree: if let review = monitor.review { WorktreeSheet(monitor: monitor, review: review) }
                         case .list: content(board)
                         case .history: HistoryView(monitor: monitor, sampleMetric: sampleMetric)
-                        case .rules: RulesView(monitor: monitor)
+                        case .rules: RulesView(monitor: monitor, panel: panel)
                         case .disk: DiskView(monitor: monitor, revealed: startsExpanded ? [.images] : [])
                         case .conversation: ConversationView(monitor: monitor, conversation: conversation)
                         }

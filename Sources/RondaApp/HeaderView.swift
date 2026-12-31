@@ -28,7 +28,7 @@ struct HeaderView: View {
                 .onHover { isHovering = $0 }
                 .accessibilityLabel("Avisos: " + board.warnings.joined(separator: " "))
             }
-            CircleButton(symbol: "slider.horizontal.3", label: "Regras de limpeza", hint: "Regras: quando algo parado entra na limpeza (⌘,)", action: openRules)
+            CircleButton(symbol: "slider.horizontal.3", label: "Ajustes", hint: "Ajustes: painel no iPhone e regras de limpeza (⌘,)", action: openRules)
                 .keyboardShortcut(",")
             CircleButton(symbol: "clock.arrow.circlepath", label: "Histórico", hint: "O que a Ronda já fez, com como desfazer (⌘Y)", action: openHistory)
                 .keyboardShortcut("y")

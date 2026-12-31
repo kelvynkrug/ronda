@@ -11,6 +11,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/RondaApp "$APP/Contents/MacOS/Ronda"
 cp packaging/Info.plist "$APP/Contents/Info.plist"
+cp -R Sources/RondaPanel/Web "$APP/Contents/Resources/Web"
 
 # O ícone é gerado do código e só é refeito quando ele muda.
 ICON=.build/AppIcon.icns

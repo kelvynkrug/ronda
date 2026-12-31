@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import RondaEngine
 
-private func scratch() throws -> URL {
+func scratch() throws -> URL {
     let url = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("ronda-acoes-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
@@ -72,7 +72,7 @@ private actor Said {
 }
 
 /// Docker de mentira: cada container é um arquivo na pasta `up`, e todo pedido fica registrado.
-private struct FakeDocker {
+struct FakeDocker {
     let folder: URL
     let actions: StackActions
 

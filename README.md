@@ -16,5 +16,7 @@ scripts/build-app.sh --install      # monta e instala em /Applications
 
 - `Sources/RondaEngine`: toda a lógica, sem interface. Uma pasta por assunto: `Snapshot`, `Sessions`, `Docker`, `Worktrees`, `Apps`, `Actions`, `Advisor`, `Board` e `System`.
 - `Sources/RondaApp`: SwiftUI, só desenha o que o `Board` decide.
+- `Sources/RondaPanel`: o painel para iPhone. Servidor local, pareamento, publicação no Tailscale e a página em `Web`.
 - `Sources/ronda-cli`: a mesma leitura no terminal.
 - `docs/spec-v1.md` e `docs/plano-v1.md`: regras do produto e fases.
+- `docs/plano-painel.md`: desenho, segurança e fases do painel.

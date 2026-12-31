@@ -6,8 +6,10 @@ let package = Package(
     platforms: [.macOS(.v15)],
     targets: [
         .target(name: "RondaEngine", path: "Sources/RondaEngine"),
-        .executableTarget(name: "RondaApp", dependencies: ["RondaEngine"], path: "Sources/RondaApp"),
+        // A página vai para dentro do app pelo `build-app.sh`.
+        .target(name: "RondaPanel", dependencies: ["RondaEngine"], path: "Sources/RondaPanel", exclude: ["Web"]),
+        .executableTarget(name: "RondaApp", dependencies: ["RondaEngine", "RondaPanel"], path: "Sources/RondaApp"),
         .executableTarget(name: "ronda-cli", dependencies: ["RondaEngine"], path: "Sources/ronda-cli"),
-        .testTarget(name: "RondaEngineTests", dependencies: ["RondaEngine"], path: "Tests/RondaEngineTests"),
+        .testTarget(name: "RondaEngineTests", dependencies: ["RondaEngine", "RondaPanel"], path: "Tests/RondaEngineTests"),
     ]
 )

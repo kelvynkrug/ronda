@@ -320,6 +320,14 @@ Não há opção de stash, que só esconderia o lixo.
 - Dica ao passar o mouse é desenhada pela própria Ronda, porque a do macOS não aparece de forma confiável num app que nunca vira o ativo. Com uma dica dentro da outra, vale a de dentro.
 - Tema fixo escuro, cores só via `Theme`. Tipografia do sistema, com a versão arredondada em títulos e números. Cantos bem arredondados, botões em pílula e ícones em círculo.
 
+### Painel no iPhone
+
+- Desligado de fábrica. A chave em Ajustes sobe o servidor, só neste Mac, e publica o endereço na rede do Tailscale. Desligar desfaz os dois. O desenho e a segurança estão em `plano-painel.md`.
+- É outra tela para o mesmo motor: a ação em curso e o retorno são os mesmos nos dois lugares. A pergunta é de quem a abriu, e fechar uma tela não dispensa a da outra.
+- Pelo celular, só o botão cheio age num toque. O resto pergunta, mesmo o que no Mac não pergunta.
+- Pelo celular não se encerra nada que contenha um processo do Tailscale ou da Ronda. O Orca avisa que a sessão remota cai.
+- O histórico marca o que foi feito pelo iPhone.
+
 ## Custo do próprio app
 
 - Com o popover aberto, processos e sessões atualizam a cada 2 s. O Docker tem cadência própria, porque `docker stats --no-stream` leva cerca de 2 s com 12 containers: o app mantém um `docker stats` contínuo enquanto o popover está aberto.

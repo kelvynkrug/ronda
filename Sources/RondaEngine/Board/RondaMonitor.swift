@@ -170,9 +170,10 @@ public final class RondaMonitor {
     public init(builder: SnapshotBuilder = SnapshotBuilder(), defaults: UserDefaults = .standard, history: History = History()) {
         self.builder = builder
         baseline = Baseline.Recorder(directory: history.directory)
-        diskCollector = DiskCollector(shell: builder.shell, usage: builder.disk)
+        diskCollector = DiskCollector(shell: builder.shell, usage: builder.disk, roots: builder.roots)
         // Fila própria: parar 12 containers não pode segurar as leituras da tela.
         actions = Actions(shell: Shell(tools: builder.shell.tools), history: history, pullRequests: builder.pullRequests)
+        actions.disk.roots = builder.roots
         self.defaults = defaults
         arrangement = Arrangement(
             grouping: defaults.string(forKey: Self.groupingKey).flatMap(Arrangement.Grouping.init) ?? .project,
@@ -345,7 +346,7 @@ public final class RondaMonitor {
     public func readDisk(_ sources: [DiskInventory.Source] = DiskInventory.Source.allCases, fresh: Bool = false) async {
         let sources = sources.filter { fresh || diskReads[$0] == nil }, read = UUID()
         for source in sources { diskReads[source] = read }
-        await withTaskGroup(of: (DiskInventory.Source, (items: [DiskItem], newest: Int)?).self) { [diskCollector] group in
+        await withTaskGroup(of: (DiskInventory.Source, [DiskItem]?).self) { [diskCollector] group in
             for source in sources { group.addTask { (source, await diskCollector.read(source, fresh: fresh)) } }
             for await (source, result) in group where diskReads[source] == read {
                 diskReads[source] = nil
@@ -354,18 +355,17 @@ public final class RondaMonitor {
         }
     }
 
-    private func merge(_ source: DiskInventory.Source, _ result: (items: [DiskItem], newest: Int)?) {
+    private func merge(_ source: DiskInventory.Source, _ result: [DiskItem]?) {
         guard let result else {
             disk.items[source] = nil
             disk.failed.insert(source)
             return
         }
         // O que saiu e ainda tem retorno na tela fica até ele sumir.
-        let found = Set(result.items.map(\.id)), held = disk[source].filter { !found.contains($0.id) && activities[$0.id] != nil }
+        let found = Set(result.map(\.id)), held = disk[source].filter { !found.contains($0.id) && activities[$0.id] != nil }
         erased = erased.subtracting(found).union(held.map(\.id))
-        disk.items[source] = result.items + held
+        disk.items[source] = result + held
         disk.failed.remove(source)
-        if source == .images { disk.newestImages = result.newest }
     }
 
     // MARK: linhas abertas

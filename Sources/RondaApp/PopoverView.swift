@@ -42,7 +42,7 @@ struct PopoverView: View {
                         case .list: content(board)
                         case .history: HistoryView(monitor: monitor, sampleMetric: sampleMetric)
                         case .rules: RulesView(monitor: monitor)
-                        case .disk: DiskView(monitor: monitor)
+                        case .disk: DiskView(monitor: monitor, revealed: startsExpanded ? [.images] : [])
                         case .conversation: ConversationView(monitor: monitor, conversation: conversation)
                         }
                     }

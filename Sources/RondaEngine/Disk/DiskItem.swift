@@ -11,14 +11,21 @@ public struct DiskItem: Sendable, Equatable, Identifiable {
         case trash(path: String)
     }
 
+    /// Quem pede esta versão da imagem. Sem certeza quando a versão está numa variável, quando nenhum arquivo a diz ou quando alguma pasta ou arquivo não abriu.
+    public struct Demand: Sendable, Equatable {
+        public var projects: [String] = []
+        public var isCertain = true
+    }
+
     public var kind: Kind
     public var name: String
     /// Versão e trecho do identificador, porque há aparelhos com o mesmo nome.
     public var version: String?
     /// `nil` quando o macOS não deixa medir.
     public var bytes: UInt64?
-    /// Quando o simulador foi ligado ou desligado pela última vez, ou quando a imagem foi criada.
+    /// Quando o simulador foi ligado ou desligado pela última vez, ou quando a imagem chegou a este Mac.
     public var date: Date?
+    public var demand = Demand()
     public var isRunning = false
 
     public var id: String {
@@ -29,6 +36,14 @@ public struct DiskItem: Sendable, Equatable, Identifiable {
         case .runtime(let id): "disk|runtime|" + id
         case .trash: "disk|trash"
         }
+    }
+
+    /// "Vitrine pede", "Vitrine e padaria pedem", "Vitrine e mais 2 pedem".
+    var askers: String? {
+        let names = demand.projects
+        guard let first = names.first else { return nil }
+        let who = switch names.count { case 1: first; case 2: "\(first) e \(names[1])"; default: "\(first) e mais \(names.count - 1)" }
+        return who + (names.count == 1 ? (demand.isCertain ? " pede" : " pode pedir") : demand.isCertain ? " pedem" : " podem pedir")
     }
 
     /// Todos os nomes da imagem, com o endereço de onde vieram: o comando tira todos.
@@ -42,7 +57,8 @@ public struct DiskItem: Sendable, Equatable, Identifiable {
         let size = bytes.map { ", " + Format.size($0) } ?? ""
         return switch kind {
         case .simulator: "Apaga “\(name)” (\(version ?? "sem versão")) com os apps e os dados dele\(size). Não dá para desfazer. Apagar?"
-        case .image: "Apaga \(references ?? "a imagem sem nome")\(size). Nem toda imagem dá para baixar de novo, e a que foi feita aqui só volta sendo refeita. O projeto que a pede não sobe sem ela. Apagar?"
+        case .image where demand.projects.isEmpty: "Apaga \(references ?? "a imagem sem nome")\(size). \(demand.isCertain ? "Nenhum compose, Dockerfile ou Supabase da pasta Projetos pede esta versão." : "Não achei projeto que peça esta versão, mas não dá para garantir.") Nem toda imagem dá para baixar de novo, e a que foi feita aqui só volta sendo refeita. Apagar?"
+        case .image: "\(askers ?? "") \(references ?? "esta imagem")\(size). Para subir de novo, o projeto teria de baixá-la, se ela ainda existir. Apagar mesmo assim?"
         case .npmCache: "Apaga os pacotes guardados\(size). O npm baixa de novo o que precisar, e as próximas instalações demoram mais. Apagar?"
         case .runtime, .trash: nil
         }
@@ -65,8 +81,6 @@ public struct DiskInventory: Sendable, Equatable {
 
     public internal(set) var items: [Source: [DiskItem]] = [:]
     public internal(set) var failed: Set<Source> = []
-    /// Imagens sem container que são a criada por último de cada nome, ou sem data confiável. Ficam de fora da lista.
-    public internal(set) var newestImages = 0
 
     public subscript(source: Source) -> [DiskItem] { items[source] ?? [] }
 

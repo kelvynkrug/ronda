@@ -128,7 +128,7 @@ O clique no mostrador Disco, ou na linha Disco da lista, abre o que ocupa espaç
 |---|---|
 | Cache do npm | `npm cache clean --force`, na pasta medida. Espera se houver instalação em curso |
 | Simuladores | `simctl delete`, só desligado e sem uso desde a leitura. Os mais parados vêm primeiro, contando de quando ligou ou desligou |
-| Imagens do Docker | `docker image rm` pelo nome, sem forçar. Só a que nenhum container usa, nem parado. A criada por último de cada nome fica de fora, porque quem remove os containers ao parar, como o Supabase, volta a precisar dela. Isso não protege um projeto preso a uma versão anterior, então a tela avisa. A pergunta e o histórico trazem todos os nomes completos |
+| Imagens do Docker | `docker image rm` pelo nome, sem forçar. Só a que nenhum container usa, nem parado. A criada por último de cada nome fica de fora, porque quem remove os containers ao parar, como o Supabase, volta a precisar dela. As que algum projeto pede, no compose, no Dockerfile ou nas versões guardadas em `supabase/.temp`, ficam recolhidas à parte, com o nome dele, e são relidas no clique. Versão em variável sem valor vale para qualquer uma daquela imagem, na dúvida; o `.env` não é lido, porque guarda senhas. Só a pasta Projetos é vista. O Docker não guarda o último uso: a data é a de quando a imagem chegou ao Mac. A pergunta e o histórico trazem todos os nomes completos |
 | Versões do iOS e Lixeira | Só o tamanho e um botão para o lugar certo |
 
 - Fora: volumes do Docker (guardam bancos), pnpm (projetos podem depender do que ele guarda), Yarn, Homebrew, caches de apps e conversas dos agentes.

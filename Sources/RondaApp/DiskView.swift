@@ -24,7 +24,8 @@ struct DiskHeader: View {
 /// O que ocupa espaço fora das worktrees. Um item por vez, porque nada daqui tem volta.
 struct DiskView: View {
     let monitor: RondaMonitor
-    @State private var showsUnused = false
+    /// Listas que ficam atrás de um botão, por quase não pesarem ou por ainda serem pedidas.
+    @State var revealed: Set<DiskInventory.Source> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -33,7 +34,7 @@ struct DiskView: View {
             if !single.isEmpty { card(single).padding(.bottom, 6) }
             if monitor.disk.failed.contains(.npm) { note("Não deu para medir o cache do npm.").padding(.bottom, 6) }
             section(.simulators, "Simuladores", "Do que está parado há mais tempo ao mais recente. Vão junto os apps e os dados do aparelho.")
-            section(.images, "Imagens do Docker", "Nenhum container usa, nem parado. Mas um projeto com a stack derrubada pode pedir a dele de novo: confira a versão. A última de cada nome fica de fora" + (monitor.disk.newestImages > 0 ? ", \(monitor.disk.newestImages) ao todo" : "") + ".")
+            section(.images, "Imagens do Docker", "Nenhum container usa, nem parado, e não achei projeto que peça a versão na pasta Projetos. O Docker não guarda o último uso, então vale há quanto tempo ela está no Mac. A mais nova de cada nome fica de fora.")
             section(.runtimes, "Versões do iOS", "São usadas pelos simuladores. Apagar é pelo Xcode, em Ajustes, Componentes.")
         }
         .padding(EdgeInsets(top: 4, leading: 12, bottom: 16, trailing: 12))
@@ -41,8 +42,8 @@ struct DiskView: View {
     }
 
     @ViewBuilder private func section(_ source: DiskInventory.Source, _ name: String, _ text: String) -> some View {
-        let rows = monitor.diskRows(source), id = "disco|\(source)", isOpen = monitor.isExpanded(id, default: false)
-        SectionHeader(title: name, weight: rows.isEmpty ? "" : Format.size(total(rows)), isExpanded: isOpen, notice: isOpen || source != .simulators ? nil : DiskInventory.idleNotice(rows, at: Date()).map { ($0, false) }) { monitor.setExpanded(id, !isOpen) }
+        let rows = monitor.diskRows(source), rest = rows.filter { isAside($0, source) }, shown = rows.filter { !isAside($0, source) }, id = "disco|\(source)", isOpen = monitor.isExpanded(id, default: false)
+        SectionHeader(title: name, weight: shown.isEmpty ? "" : Format.size(total(source == .images ? shown : rows)), isExpanded: isOpen, notice: isOpen || source != .simulators ? nil : DiskInventory.idleNotice(rows, at: Date()).map { ($0, false) }) { monitor.setExpanded(id, !isOpen) }
         if isOpen {
             if monitor.disk.failed.contains(source) {
                 note(source == .images ? "O Docker está fechado ou não respondeu. Abra-o para ver as imagens." : "Não foi possível ler.")
@@ -50,16 +51,23 @@ struct DiskView: View {
                 note(monitor.disk.items[source] == nil ? "Medindo…" : "Nada para apagar aqui.")
             } else {
                 note(text).padding(.bottom, 6)
-                // Os que nunca foram usados quase não pesam e só alongariam a lista.
-                let rest = source == .simulators ? rows.filter { $0.since == nil && $0.presence == nil } : []
-                card(rows.filter { row in !rest.contains { $0.id == row.id } })
+                if !shown.isEmpty { card(shown) }
                 if !rest.isEmpty {
-                    Button(showsUnused ? "Esconder os que nunca foram usados" : Format.count(rest.count, "nunca foi usado", "nunca foram usados") + ", \(Format.size(total(rest)))") { showsUnused.toggle() }
+                    let isRevealed = revealed.contains(source)
+                    Button(isRevealed ? "Esconder" : aside(rest.count, source) + ", " + Format.size(total(rest))) { revealed.formSymmetricDifference([source]) }
                         .buttonStyle(ActionButtonStyle(kind: .soft)).padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
-                    if showsUnused { card(rest) }
+                    if isRevealed { card(rest) }
                 }
             }
         }
+    }
+
+    private func isAside(_ row: Board.Row, _ source: DiskInventory.Source) -> Bool {
+        source == .simulators ? row.since == nil && row.presence == nil : source == .images && row.tone == .attention
+    }
+
+    private func aside(_ count: Int, _ source: DiskInventory.Source) -> String {
+        source == .simulators ? Format.count(count, "nunca foi usado", "nunca foram usados") : Format.count(count, "pedida por projeto", "pedidas por projetos")
     }
 
     private func card(_ rows: [Board.Row]) -> some View {

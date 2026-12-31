@@ -69,7 +69,7 @@ struct DiskTests {
     }
 
     @Test func onlyOldImagesWithoutContainersAreLeftovers() {
-        let (items, newest) = DiskCollector.leftovers([
+        let items = DiskCollector.leftovers([
             image("a", "x/postgres", "17.1", day: 1), image("b", "x/postgres", "17.2", day: 9), image("c", "x/postgres", "17.0", day: 1, containers: "1"),
             image("d", "minha", "check", day: 3),
             // A mesma imagem com dois nomes: num deles é a mais nova.
@@ -77,7 +77,7 @@ struct DiskTests {
             image("g", "<none>", "<none>", day: 1),
             DiskCollector.ImageLine(id: "h", repository: "x/postgres", tag: "nix", containers: "0", size: "1GB", uniqueSize: "1GB", createdAt: "1970-01-01 00:00:01 +0000 UTC"),
         ])
-        #expect(Set(items.map(\.id)) == ["disk|image|a", "disk|image|g"] && newest == 5)
+        #expect(Set(items.map(\.id)) == ["disk|image|a", "disk|image|g"])
         #expect(items.first { $0.name == "postgres" }?.kind == .image(id: "a", references: ["x/postgres:17.1"]))
         #expect(items.first?.bytes == 227_700_000)
         #expect(DiskCollector.bytes("1.15GB") == 1_150_000_000 && DiskCollector.bytes("N/A") == nil)
@@ -136,12 +136,95 @@ struct DiskTests {
         }
     }
 
+    @Test func demandReadsComposeDockerfileAndSupabaseVersions() throws {
+        defer { clean() }
+        func write(_ path: String, _ text: String) throws {
+            let file = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        try write("loja/.git/HEAD", "")
+        try write("loja/apps/api/docker-compose.yml", """
+        services:
+          cache: { }
+          fila:
+            image: "redis:7" # fixa
+          banco:
+            image: ${REGISTRO:-docker.io}/library/postgres:${PG:-16}
+          outro:
+            image: ${SEM_PADRAO}/x:1
+          # image: mongo:4
+        """)
+        try write("loja/Dockerfile.dev", "FROM --platform=linux/amd64 node:22 AS base\nfrom nginx\n")
+        try write("loja/node_modules/y/compose.yml", "image: escondida:1")
+        try write("lojas/supabase/.temp/postgres-version", "17.6.1.166\n")
+        try write("lojas/supabase/.temp/storage-version", "v1.77.5")
+        try write("solta/compose.yaml", "services:\n  a:\n    image: redis:7\n")
+        try FileManager.default.createSymbolicLink(atPath: root.path + "/volta", withDestinationPath: root.path)
+        let demand = ImageDemand(roots: [root.path])
+        #expect(demand.demand(for: ["redis:7"]).projects == ["loja", "solta"])
+        #expect(demand.demand(for: ["postgres:16"]).projects == ["loja"] && demand.demand(for: ["node:22"]).projects == ["loja"])
+        #expect(demand.demand(for: ["nginx:latest"]).projects == ["loja"])
+        #expect(demand.demand(for: ["public.ecr.aws/supabase/postgres:17.6.1.166"]).projects == ["lojas"])
+        #expect(demand.demand(for: ["outra:2", "public.ecr.aws/supabase/storage-api:v1.77.5"]).projects == ["lojas"])
+        // Versão que não dá para ler: vale para qualquer uma daquela imagem, sem certeza.
+        try write("bot/Dockerfile", "ARG GO=1.25\nFROM golang:${GO}-alpine\nFROM alpine:$SEM_VALOR\nCOPY --from=busybox:1 /a /b\n")
+        try write("bot/compose.yml", "x:\n  a: {image: minio:${T:-${U:-9}}}\n  \"image\": \"mysql@sha256:abc\"\n  image: ${VAZIA:-}\n  image: '@'\n  image: &b index.docker.io/library/caddy:2\n")
+        try write("bot/.devcontainer/devcontainer.json", #"{"name": "x", "image": "mcr.io:443/dev:3"}"#)
+        try write("bot/docker-compose.prod.yml", """
+          image: acme:${APP_VERSION:?informe a versão}
+          image: ${REGISTRO}/interna:1
+        """)
+        try write("bot/outro.Dockerfile", "ARG A=20\nARG B=${A}\nFROM \\\n  ruby:${B:-18}\n")
+        let wide = ImageDemand(roots: [root.path])
+        #expect(wide.demand(for: ["redis:9"]) == DiskItem.Demand() && wide.demand(for: []) == DiskItem.Demand(isCertain: false))
+        for sure in ["golang:1.25-alpine", "busybox:1", "minio:9", "caddy:2", "ruby:20", "mcr.io:443/dev:3"] { #expect(wide.demand(for: [sure]) == DiskItem.Demand(projects: ["bot"]), "\(sure)") }
+        for maybe in ["alpine:3.20", "mysql:8", "minio:8", "acme:check", "ghcr.io/x/interna:1", "ruby:18"] { #expect(wide.demand(for: [maybe]) == DiskItem.Demand(projects: ["bot"], isCertain: false)) }
+        // Sem saber nem o nome da imagem, ou sem conseguir ler um arquivo, nada é garantido.
+        for text in ["services: {a: {image: \"${IMAGEM}\"}}", nil] {
+            try write("cega/compose.yml", text ?? "")
+            if text == nil { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path + "/cega/compose.yml") }
+            #expect(ImageDemand(roots: [root.path]).demand(for: ["redis:9"]) == DiskItem.Demand(isCertain: false))
+        }
+        #expect(wide.demand(for: ["public.ecr.aws/supabase/studio:2026.10.05"]) == DiskItem.Demand(isCertain: false))
+        #expect(ImageDemand(roots: [root.path + "/nao-existe"]).demand(for: ["redis:8"]) == DiskItem.Demand(isCertain: false))
+        for maybe in ["x:1", "postgres:15"] { #expect(demand.demand(for: [maybe]) == DiskItem.Demand(projects: ["loja"], isCertain: false)) }
+        for free in ["redis:8", "mongo:4", "escondida:1"] { #expect(demand.demand(for: [free]).projects.isEmpty) }
+    }
+
+    @Test func imageAskedByAProjectSaysWhoAndIsSetAside() async throws {
+        defer { clean() }
+        func line(_ id: String, _ tag: String, _ day: Int) -> String { #"{"ID":"sha256:\#(id)","Repository":"supabase/postgres","Tag":"\#(tag)","Containers":"0","Size":"2GB","UniqueSize":"1GB","CreatedAt":"2026-12-0\#(day) 10:00:00 -0300 -03"}"# }
+        try tool("docker", """
+        case "$1 $2" in
+        "system df") echo '[\(line("a", "1", 1)),\(line("b", "2", 2)),\(line("c", "3", 9))]';;
+        "image inspect") echo 'sha256:a "2026-12-08T00:23:33.128317259Z"'; echo 'sha256:b "0001-01-01T00:00:00Z"';;
+        esac
+        """)
+        let folder = root.appendingPathComponent("projetos/lojas/supabase/.temp")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("2".utf8).write(to: folder.appendingPathComponent("postgres-version"))
+        var collector = collector
+        collector.roots = [root.path + "/projetos"]
+        let items = try #require(await collector.read(.images, fresh: false)).sorted { $0.id < $1.id }
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-12-20T10:00:00Z"))
+        let rows = items.map { Board.row($0, restorable: { 0 }, xcode: { nil }, now) }
+        #expect(rows.map(\.detail) == ["no Mac há 12 d · 1", "lojas pede · 2"] && rows.map(\.tone) == [.quiet, .attention])
+        // Um projeto que passou a pedir a imagem depois da leitura segura a ação.
+        var actions = actions()
+        actions.roots = collector.roots
+        try Data("1".utf8).write(to: folder.appendingPathComponent("postgres-version"))
+        try tool("docker", "case \"$1\" in image) echo sha256:a;; esac")
+        await #expect(throws: ActionError("algum projeto mudou o que pede. Confira de novo")) { try await actions.check(items[0], accepted: items[0].question) }
+        #expect(items[0].question?.contains("não dá para garantir") == true && items[1].question?.hasPrefix("lojas pede supabase/postgres:2") == true)
+    }
+
     /// Uma leitura lenta, começada antes, não pode trazer de volta o que já saiu.
     @Test @MainActor func newerReadingWinsOverASlowOne() async throws {
         defer { clean() }
         func line(_ id: String, _ tag: String, _ day: Int) -> String { #"{"ID":"\#(id)","Repository":"x/pg","Tag":"\#(tag)","Containers":"0","Size":"2GB","UniqueSize":"1GB","CreatedAt":"2026-12-0\#(day) 10:00:00 -0300 -03"}"# }
         try tool("docker", "if [ -f '\(root.path)/ja' ]; then echo '[\(line("b", "2", 9))]'; else : > '\(root.path)/ja'; /bin/sleep 1; echo '[\(line("a", "1", 1)),\(line("b", "2", 9))]'; fi")
-        let monitor = RondaMonitor(builder: SnapshotBuilder(shell: shell), defaults: try #require(UserDefaults(suiteName: root.lastPathComponent)), history: History(directory: root.appendingPathComponent("historico")))
+        let monitor = RondaMonitor(builder: SnapshotBuilder(roots: [root.path], shell: shell), defaults: try #require(UserDefaults(suiteName: root.lastPathComponent)), history: History(directory: root.appendingPathComponent("historico")))
         async let slow: Void = monitor.readDisk([.images])
         while !FileManager.default.fileExists(atPath: root.path + "/ja") { try await Task.sleep(for: .milliseconds(10)) }
         await monitor.readDisk([.images], fresh: true)
@@ -163,11 +246,11 @@ struct DiskTests {
         "image rm") : > '\(gone)';;
         esac
         """)
-        let monitor = RondaMonitor(builder: SnapshotBuilder(shell: shell), defaults: try #require(UserDefaults(suiteName: root.lastPathComponent)), history: History(directory: root.appendingPathComponent("historico")))
+        let monitor = RondaMonitor(builder: SnapshotBuilder(roots: [root.path], shell: shell), defaults: try #require(UserDefaults(suiteName: root.lastPathComponent)), history: History(directory: root.appendingPathComponent("historico")))
         monitor.present(Snapshot(generatedAt: .now, memory: SystemMemory(totalBytes: 1, usedBytes: 1, swapUsedBytes: 0, pressure: .normal), projects: [], repeatedCommands: [], orphans: [], warnings: []))
         await monitor.readDisk([.images])
         let id = try #require(monitor.diskRows(.images).first?.id)
-        #expect(monitor.diskRows(.images).count == 1 && monitor.disk.newestImages == 1)
+        #expect(monitor.diskRows(.images).count == 1)
 
         monitor.act(on: id)
         #expect(monitor.activities[id]?.isQuestion == true && !calls.contains { $0.contains("image rm") })
@@ -176,7 +259,7 @@ struct DiskTests {
 
         monitor.act(on: id)
         monitor.confirm(id)
-        for _ in 0..<100 where monitor.disk.newestImages != 1 || monitor.history?.first?.state != .done { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<100 where monitor.history?.first?.state != .done { try await Task.sleep(for: .milliseconds(50)) }
         while monitor.isReadingDisk { try await Task.sleep(for: .milliseconds(20)) }
         #expect(calls.filter { $0.contains("image rm") } == ["docker image rm x/pg:1"])
         let entry = try #require(monitor.history?.first)

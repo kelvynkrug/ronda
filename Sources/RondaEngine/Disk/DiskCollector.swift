@@ -5,14 +5,16 @@ struct DiskCollector: Sendable {
     let usage: DiskUsage
     var xcrun = "/usr/bin/xcrun"
     var home = NSHomeDirectory()
+    /// Onde ficam os projetos que podem pedir uma imagem.
+    var roots: [String] = []
 
-    func read(_ source: DiskInventory.Source, fresh: Bool) async -> (items: [DiskItem], newest: Int)? {
+    func read(_ source: DiskInventory.Source, fresh: Bool) async -> [DiskItem]? {
         switch source {
-        case .simulators: await simulators().map { ($0, 0) }
+        case .simulators: await simulators()
         case .images: await images()
-        case .npm: await npm(fresh: fresh).map { ($0, 0) }
-        case .runtimes: await runtimes().map { ($0, 0) }
-        case .trash: (await trash(fresh: fresh), 0)
+        case .npm: await npm(fresh: fresh)
+        case .runtimes: await runtimes()
+        case .trash: await trash(fresh: fresh)
         }
     }
 
@@ -79,28 +81,47 @@ struct DiskCollector: Sendable {
         }
     }
 
-    private func images() async -> (items: [DiskItem], newest: Int)? {
+    private func images() async -> [DiskItem]? {
         guard let result = try? await shell.run(.docker, ["system", "df", "-v", "--format", "{{json .Images}}"], timeout: 60), result.ok,
               let lines = try? JSONDecoder().decode([ImageLine].self, from: result.stdout) else { return nil }
-        return Self.leftovers(lines)
+        var found = Self.leftovers(lines)
+        async let projects = ImageDemand(roots: roots)
+        let pulled = await pullDates(found)
+        let asked = await projects
+        for index in found.indices {
+            guard case .image(let id, let references) = found[index].kind else { continue }
+            found[index].date = pulled[id]
+            found[index].demand = asked.demand(for: references)
+        }
+        return found
+    }
+
+    /// O Docker não guarda o último uso. O mais perto disso é quando a imagem chegou aqui.
+    private func pullDates(_ items: [DiskItem]) async -> [String: Date] {
+        let ids = items.compactMap { if case .image(let id, _) = $0.kind { id } else { nil } }
+        guard !ids.isEmpty, let result = try? await shell.run(.docker, ["image", "inspect", "--format", "{{.Id}} {{json .Metadata.LastTagTime}}"] + ids) else { return [:] }
+        return result.text.split(whereSeparator: \.isNewline).reduce(into: [:]) { dates, line in
+            let parts = line.split(separator: " ")
+            guard parts.count == 2, let date = try? Date(parts[1].filter { $0 != "\"" }.replacing(/\.\d+/, with: ""), strategy: .iso8601), date.timeIntervalSince1970 > 0 else { return }
+            dates[String(parts[0])] = date
+        }
     }
 
     /// Imagens que nenhum container usa, nem parado. A criada por último de cada nome fica de fora:
     /// quem derruba a stack removendo os containers, como o Supabase, volta a precisar dela.
-    static func leftovers(_ lines: [ImageLine]) -> (items: [DiskItem], newest: Int) {
+    static func leftovers(_ lines: [ImageLine]) -> [DiskItem] {
         let named = Dictionary(grouping: lines.filter { $0.repository != "<none>" }, by: \.repository)
         let newest = Set(named.values.compactMap { $0.max { (created($0) ?? .distantPast) < (created($1) ?? .distantPast) }?.id })
         let unused = Dictionary(grouping: lines, by: \.id).filter { $0.value.allSatisfy { $0.containers == "0" } }
-        let items = unused.filter { !newest.contains($0.key) && created($0.value[0]) != nil }.map { id, lines in
+        return unused.filter { !newest.contains($0.key) && created($0.value[0]) != nil }.map { id, lines in
             let lines = lines.sorted { ($0.repository, $0.tag) < ($1.repository, $1.tag) }
             let references = lines.filter { $0.repository != "<none>" && $0.tag != "<none>" }.map { "\($0.repository):\($0.tag)" }.sorted(), line = lines[0]
             return DiskItem(
                 kind: .image(id: id, references: references),
                 name: line.repository == "<none>" ? "Imagem sem nome" : (line.repository as NSString).lastPathComponent, version: line.tag == "<none>" ? nil : line.tag,
-                bytes: bytes(line.uniqueSize) ?? bytes(line.size), date: created(line)
+                bytes: bytes(line.uniqueSize) ?? bytes(line.size)
             )
-        }
-        return (items.sorted(by: heavier), unused.count - items.count)
+        }.sorted(by: heavier)
     }
 
     private static func created(_ line: ImageLine) -> Date? {

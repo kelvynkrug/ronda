@@ -4,11 +4,15 @@ import Testing
 
 @Suite(.serialized)
 struct ListeningPortsTests {
+    private struct PortTaken: Error {}
+
     private func bindSocket<T>(_ fd: Int32, _ address: inout T) throws {
         var size = socklen_t(MemoryLayout<T>.size)
         try withUnsafeMutablePointer(to: &address) { pointer in
             try pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                try #require(bind(fd, $0, size) == 0)
+                let status = bind(fd, $0, size)
+                if status != 0, errno == EADDRINUSE { throw PortTaken() }
+                try #require(status == 0)
                 try #require(getsockname(fd, $0, &size) == 0)
             }
         }
@@ -54,10 +58,16 @@ struct ListeningPortsTests {
     }
 
     @Test func combinesFamiliesAndRequiresEveryAddressToBeLocal() throws {
-        try ipv4(INADDR_LOOPBACK) { port in
-            try ipv6(in6addr_loopback, port: port) { check($0, local: true) }
-            try ipv6(in6addr_any, port: port) { check($0, local: false) }
+        // A porta livre em IPv4 pode estar com outro app em IPv6: aí vale sortear outra.
+        for _ in 0..<20 {
+            do {
+                return try ipv4(INADDR_LOOPBACK) { port in
+                    try ipv6(in6addr_loopback, port: port) { check($0, local: true) }
+                    try ipv6(in6addr_any, port: port) { check($0, local: false) }
+                }
+            } catch is PortTaken {}
         }
+        Issue.record("nenhuma porta livre nas duas famílias")
     }
 
     @Test func connectedClientDoesNotListen() throws {

@@ -66,6 +66,7 @@ import SwiftUI
                 DiskInventory.Source.allCases.forEach { monitor.setExpanded("disco|\($0)", option("--abre") == "\($0)") }
                 await monitor.readDisk()
                 // Só mostra a pergunta.
+                if CommandLine.arguments.contains("--imagens") { monitor.diskRows(.images).forEach { print($0.tone == .attention ? "pedida" : "livre", $0.title, $0.detail) } }
                 if let title = option("--disco"), let row = DiskInventory.Source.allCases.flatMap(monitor.diskRows).first(where: { $0.title == title }) { monitor.act(on: row.id) }
             }
             let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : CommandLine.arguments.contains("--disco") ? .disk : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init), sampleMetric: CommandLine.arguments.contains("--metrica") ? sampleMetric : nil))

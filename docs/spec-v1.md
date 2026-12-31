@@ -1,12 +1,12 @@
 # Ronda: spec da v1
 
-App pessoal de barra de menu para macOS que mostra o que está pesando na máquina por projeto (sessões de agente, Docker e worktrees) e permite encerrar, parar ou apagar com um clique.
+App de barra de menu para macOS que mostra o que está pesando na máquina por projeto (sessões de agente, Docker e worktrees) e permite encerrar, parar ou apagar com um clique.
 
 Data: 29/12/2026, com a interface redesenhada em 30/12/2026.
 
 ## Problema
 
-Medição feita em 29/12/2026 na máquina do autor (M5 Pro, 48 GB):
+Medição feita em 29/12/2026 num Mac de trabalho com 48 GB:
 
 - 17 processos do Claude somando 4,2 GB, com sessões abertas há 3, 4 e 7 dias.
 - 12 containers do Supabase da Padaria no ar há 41 h, somando 4,3 GB.
@@ -26,11 +26,11 @@ Hoje descobrir isso exige `ps`, `docker stats` e `git worktree list` em vários 
 | Apps do Mac | Entram na lista e podem ser fechados com o equivalente ao ⌘Q, nunca à força. Inclui os que só têm ícone na barra de menu |
 | Worktree com arquivos soltos | Mostra o diff e pede ajuda da IA para levar à main |
 | IA | Conversa contínua: diagnóstico inicial, dúvidas e pedidos em linguagem natural. Pedido vira cartão de ação e cada ação exige clique. Claude primeiro, Codex como fallback |
-| Distribuição | Pessoal, assinatura ad-hoc local, sem Sparkle nem notarização |
+| Distribuição | Código aberto, compilado no próprio Mac com assinatura ad-hoc, sem Sparkle nem notarização |
 
 ## Fora da v1
 
-Modelo local do `llama-server`, notificações, perfis, release pública. Ficam anotados para a v2. As portas em escuta entraram depois da v1.
+Modelo local, notificações, perfis, app assinado e notarizado para baixar. Ficam anotados para a v2. As portas em escuta entraram depois da v1.
 
 ## Ideias da análise de produto
 
@@ -179,7 +179,7 @@ O clique no mostrador Disco, ou na linha Disco da lista, abre o que ocupa espaç
 - A busca por repositórios percorre a worktree inteira, então só roda quando ela seria dada como descartável.
 - O merge simulado grava objetos. Eles vão para uma pasta temporária (`GIT_OBJECT_DIRECTORY`), para a leitura não escrever no repositório.
 - Toda leitura de git usa `GIT_OPTIONAL_LOCKS=0`, para não disputar o `index.lock` com os agentes que estão trabalhando na worktree.
-- Arquivos ignorados pelo git (como `.env`, ou `docs/` e `CLAUDE.md` em alguns repositórios) não aparecem no `git status`, e o `git worktree remove` os apaga sem avisar (testado: código 0 e pasta removida com `.env` dentro). Por isso o app move a pasta da worktree para a Lixeira e só depois tira o registro dela em `.git/worktrees`, sem usar esse comando. O `git worktree prune` não serve, porque tira também o de outras worktrees com a pasta ausente. O desfazer traz a pasta e o registro de volta.
+- Arquivos ignorados pelo git (como `.env`) não aparecem no `git status`, e o `git worktree remove` os apaga sem avisar (testado: código 0 e pasta removida com `.env` dentro). Por isso o app move a pasta da worktree para a Lixeira e só depois tira o registro dela em `.git/worktrees`, sem usar esse comando. O `git worktree prune` não serve, porque tira também o de outras worktrees com a pasta ausente. O desfazer traz a pasta e o registro de volta.
 - Worktrees dentro de `~/orca/workspaces` pertencem ao Orca, que monta a lista dele a partir do git. A remoção é a mesma das outras, sem `orca worktree rm`.
 - Tamanho em disco calculado em segundo plano e guardado em cache, porque `du` é lento.
 

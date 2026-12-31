@@ -4,7 +4,7 @@ Data: 31/12/2026. Situação: P0 e P1 entregues, faltando conferir no iPhone Duo
 
 ## Objetivo
 
-Ver o que pesa no Mac e agir pelo iPhone, pela rede do Tailscale, quando não se está na frente dele. O autor trabalha pelo iPhone Duo e escolheu, em 31/12/2026, levar tudo o que o app faz, inclusive o que apaga sem desfazer.
+Ver o que pesa no Mac e agir pelo iPhone, pela rede do Tailscale, quando não se está na frente dele. A escolha, em 31/12/2026, foi levar tudo o que o app faz, inclusive o que apaga sem desfazer.
 
 ## O que já existe e será reaproveitado
 
@@ -88,9 +88,9 @@ Cada uma termina com suíte verde, `cr`, capturas nos três tamanhos e aprovaç�
 | P2 | Lista completa por projeto, lotes, histórico, folha da worktree, disco e regras | Folha trocada no popover não recebe comando do celular |
 | P3 | Conversa com a IA, conversas das sessões, abas do navegador; tela para quando o Mac não responde | Título de aba e trecho de conversa não ficam guardados no celular |
 
-A publicação no Tailscale acontece ao fim da P1, quando o autor liga a chave em Ajustes.
+A publicação no Tailscale acontece ao fim da P1, quando a chave é ligada em Ajustes.
 
-## Decisões do autor em 31/12/2026
+## Decisões de 31/12/2026
 
 - Desenho B, "Alívio": abre com quanto dá para soltar sem perder nada, e os botões logo abaixo.
 - Títulos de abas e trechos de conversa podem aparecer na tela do iPhone pareado, sem ser guardados nele. Entra na P3.

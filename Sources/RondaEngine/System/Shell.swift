@@ -40,7 +40,8 @@ public struct Shell: Sendable {
     public func git(
         _ arguments: [String], in directory: String, environment: [String: String] = [:], timeout: TimeInterval = 15, input: Data? = nil
     ) async throws -> CommandResult {
-        try await run(.git, ["-C", directory] + arguments, environment: [
+        // O `core.fsmonitor` é um comando que o git executa, e a configuração vem do repositório lido.
+        try await run(.git, ["-c", "core.fsmonitor=false", "-C", directory] + arguments, environment: [
             // Sem isto, um `git status` nosso disputa o index.lock com o agente que está na worktree.
             "GIT_OPTIONAL_LOCKS": "0",
             "GIT_TERMINAL_PROMPT": "0",

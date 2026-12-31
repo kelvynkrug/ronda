@@ -3,6 +3,16 @@ import Testing
 @testable import RondaEngine
 
 @Suite struct WorktreeStateTests {
+    @Test func repositoryConfigurationDoesNotRunItsMonitor() async throws {
+        let box = try await GitSandbox()
+        let mark = box.root + "/rodou"
+        try box.write("monitor.sh", "#!/bin/sh\ntouch '\(mark)'\n", in: box.root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: box.root + "/monitor.sh")
+        try await box.git("config", "core.fsmonitor", box.root + "/monitor.sh")
+        #expect(try await box.shell.git(["status", "--porcelain"], in: box.worktree).ok)
+        #expect(!FileManager.default.fileExists(atPath: mark))
+    }
+
     @Test func newBranchIsEmpty() async throws {
         let box = try await GitSandbox()
         #expect(try await box.state() == .empty)

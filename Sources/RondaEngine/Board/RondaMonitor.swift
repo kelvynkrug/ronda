@@ -424,6 +424,9 @@ public final class RondaMonitor {
     /// Crescimento inventado no maior app: o de verdade leva horas para aparecer.
     @ObservationIgnored public var showsSampleGrowth = false
 
+    /// Troca o que está na tela por um Mac inventado, para as capturas do README.
+    public func useSampleMac() { present(SampleMac.snapshot(hasWorktrees: true)) }
+
     /// Conversa de mentira, pelo mesmo motivo.
     public func useSampleStory(subject: String, request: String, reply: String, branch: String) {
         readConversation = { _ in SessionStory(subject: subject, request: request, reply: reply, branch: branch) }

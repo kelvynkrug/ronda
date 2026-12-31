@@ -2,8 +2,6 @@
 
 Acompanha `docs/spec-v1.md`. Cada fase termina com algo que roda e pode ser conferido na máquina real. Nenhuma fase depende de decisão em aberto.
 
-Molde: um app anterior. Reaproveitar de lá o `scripts/build-app.sh`, o `packaging/Info.plist` e o padrão `Theme` e `MenuBarIcon`, adaptando nomes. Não copiar Sparkle nem `release.sh`.
-
 Regras de trabalho: Swift 6 com concorrência estrita, zero dependências, PT-BR em UI e mensagens, cores só via `Theme`, sem commit sem pedido.
 
 ## Fase 0: snapshot pela linha de comando
@@ -59,7 +57,7 @@ Caso já conhecido (29/12/2026): a `padaria-antiga` aparece como desconhecida po
 
 Objetivo: parar stack, hibernar sessão e apagar worktree, com retorno e desfazer.
 
-Em 30/12/2026 o autor decidiu fazer a fase inteira agora, sem a pausa de classificação. Em troca, apagar relê a worktree do zero na hora do clique e confere de novo depois de mover a pasta.
+Em 30/12/2026 ficou decidido fazer a fase inteira de uma vez, sem a pausa de classificação. Em troca, apagar relê a worktree do zero na hora do clique e confere de novo depois de mover a pasta.
 
 ### Desenho (30/12/2026)
 

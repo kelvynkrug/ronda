@@ -4,7 +4,7 @@ import RondaEngine
 import RondaPanel
 import SwiftUI
 
-/// Desenha o popover com os dados reais num PNG, sem abrir nada na tela. Só consulta a rede com `--avisos` e `--pergunta`. Só existe no build de depuração.
+/// Desenha o popover com os dados reais, ou com um Mac inventado (`--amostra`), num PNG, sem abrir nada na tela. Só consulta a rede com `--avisos` e `--pergunta`. Só existe no build de depuração.
 @MainActor enum Capture {
     static func run(to path: String, expanded: Bool, states: Bool) {
         let app = NSApplication.shared
@@ -25,6 +25,7 @@ import SwiftUI
         Task {
             while !states, monitor.board == nil { try? await Task.sleep(for: .milliseconds(100)) }
             if !states { try? await Task.sleep(for: .seconds(option("--espera").flatMap(Double.init) ?? 4)) }
+            if CommandLine.arguments.contains("--amostra") { monitor.useSampleMac() }
             if CommandLine.arguments.contains("--recolhido") { for group in monitor.board?.groups ?? [] { monitor.setExpanded(group.id, false) } }
             // As preferências da captura são à parte, então isto não muda as pastas nem as regras do usuário.
             if let path = option("--tirar"), let folder = monitor.folders.first(where: { $0.path.hasSuffix(path) }) { monitor.removeFolder(folder) }

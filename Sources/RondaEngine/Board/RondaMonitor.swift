@@ -83,8 +83,8 @@ public final class RondaMonitor {
     @ObservationIgnored private var actions: Actions
     /// O item e a pergunta que estão na tela. A confirmação vale para eles, e não para o que o item virou depois.
     @ObservationIgnored private var questions: [String: (target: ActionTarget, text: String)] = [:]
-    /// Cópias de MCP sendo encerradas, pela linha. No meio do caminho o comando deixa de ser repetido, e a lista já não diz quais são.
-    @ObservationIgnored private var ending: [String: [ProcessItem]] = [:]
+    /// Linhas mexidas por outra: as cópias de um MCP e quem está numa porta. No meio da ação elas já podem ter saído da lista.
+    @ObservationIgnored private var reached: [String: Set<String>] = [:]
     /// Lotes em confirmação, em andamento ou recém-terminados. A tela os recebe pelo quadro.
     @ObservationIgnored private var batches: [String: Batch] = [:]
     @ObservationIgnored private var dismissals: [String: Task<Void, Never>] = [:]
@@ -92,6 +92,7 @@ public final class RondaMonitor {
     @ObservationIgnored private var inventory: DockerCollector.Inventory?
     @ObservationIgnored private var usage: [String: DockerCollector.Usage] = [:]
     @ObservationIgnored private var idle = IdleTracker()
+    @ObservationIgnored private var growth = GrowthTracker()
     @ObservationIgnored private var snapshot: Snapshot?
     @ObservationIgnored private var loops: [Task<Void, Never>] = []
     @ObservationIgnored private var isOpen = false
@@ -208,6 +209,10 @@ public final class RondaMonitor {
         // Uma amostra pedida antes pode terminar depois, e não pode sobrescrever a mais nova.
         if let snapshot, snapshot.generatedAt > fresh.generatedAt { return }
         idle.update(&fresh)
+        growth.update(&fresh)
+        #if DEBUG
+        if showsSampleGrowth, !fresh.apps.isEmpty { fresh.apps[0].growth = Growth(bytes: 1_200 << 20, since: fresh.generatedAt - 2 * 3600) }
+        #endif
         present(fresh)
     }
 
@@ -252,9 +257,8 @@ public final class RondaMonitor {
     public func row(_ id: String) -> Board.Row? {
         // O quadro muda junto com o retrato, e é ele que avisa a tela.
         guard board != nil, let snapshot else { return nil }
-        if let item = snapshot.process(id) { return Board.row(item, snapshot.generatedAt) }
-        if let found = snapshot.container(id) { return Board.row(found.container, in: found.stack, snapshot.generatedAt, snapshot.load.cores) }
-        if let row = board?.repeated.first(where: { $0.id == id }) { return row }
+        if let row = Board.inner(id, snapshot) { return row }
+        if let row = (board.map { $0.repeated + $0.ports } ?? []).first(where: { $0.id == id }) { return row }
         guard var row = Board.catalog(snapshot).first(where: { $0.row.id == id }).map({ Board.opened($0.row, snapshot, opened) }) else { return nil }
         // Os itens de dentro vêm da lista, que os mantém no lugar e segura o que tem retorno na tela.
         if let shown = board?.groups.lazy.flatMap({ $0.rows + $0.quiet }).first(where: { $0.id == id }) { row.parts = shown.parts }
@@ -353,6 +357,9 @@ public final class RondaMonitor {
         actions.tabs.osascript = script
         actions.tabs.permission = permission
     }
+
+    /// Crescimento inventado no maior app: o de verdade leva horas para aparecer.
+    @ObservationIgnored public var showsSampleGrowth = false
 
     /// Conversa de mentira, pelo mesmo motivo.
     public func useSampleStory(subject: String, request: String, reply: String, branch: String) {
@@ -555,11 +562,12 @@ public final class RondaMonitor {
 
     /// A linha de fora e os itens de dentro dela não podem ser encerrados ao mesmo tempo.
     private func clashesWithOwner(_ id: String) -> Bool {
-        func isMoving(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) }
-        if ending.contains(where: { $0.key != id && $0.value.contains { $0.id == id || $0.owner == id } }) { return true }
+        func isMoving(_ other: String) -> Bool { activities[other]?.isBusy == true || isInRunningBatch(other) || reached.contains { $0.key != id && $0.value.contains(other) } }
+        if reached.contains(where: { $0.key != id && $0.value.contains(id) }) { return true }
         if let snapshot, let command = snapshot.repeatedCommands.first(where: { Board.rowId($0) == id }) {
             return snapshot.copies(of: command).contains { isMoving($0.item.id) || isMoving($0.item.owner) }
         }
+        if let owner = snapshot?.portOwner(id) { return isMoving(owner) || clashesWithOwner(owner) || clashesWithDocker(owner) }
         if let item = snapshot?.process(id) { return isMoving(item.owner) }
         if let found = snapshot?.container(id) { return isMoving(Board.rowId(found.stack)) }
         if snapshot?.inside[id]?.contains(where: { isMoving($0.id) }) == true { return true }
@@ -576,7 +584,7 @@ public final class RondaMonitor {
         // Sem o Docker respondendo não há como ver se uma stack usa a pasta, e ela voltaria com a pasta na Lixeira.
         if id.hasPrefix("worktree|") { return isDockerBusy }
         guard whole.contains(id) || isStack(id) else { return false }
-        let others = activities.filter { $0.value.isBusy }.map(\.key) + batches.values.filter { $0.phase == .running }.flatMap(\.covered)
+        let others = activities.filter { $0.value.isBusy }.map(\.key) + reached.values.flatMap(\.self) + batches.values.filter { $0.phase == .running }.flatMap(\.covered)
         return others.contains { $0 != id && (whole.contains($0) || (whole.contains(id) && isStack($0))) }
     }
 
@@ -612,11 +620,12 @@ public final class RondaMonitor {
         guard !clashesWithDocker(id), !(isTrashingFolder && isDockerBusy) else { return finish(.failed("há outra ação em curso no Docker, espere ela terminar"), on: id) }
         guard !clashesWithOwner(id) else { return finish(.failed("há outra ação em curso nele, espere ela terminar"), on: id) }
         show(.running("Conferindo"), on: id)
-        if case .copies(_, let items) = target { ending[id] = items }
+        if case .copies(_, let items) = target { reached[id] = Set(items.flatMap { [$0.id, $0.owner] }) }
+        if let owner = snapshot?.portOwner(id) { reached[id] = [owner] }
         Task {
-            defer { ending[id] = nil }
             do {
                 let entry = try await actions.perform(target, accepted: accepted) { await self.show(.running($0), on: id) }
+                reached[id] = nil
                 settled[id] = entry.id
                 finish(.done(entry.detail, undo: entry.undo == .none ? nil : entry), on: id)
                 // Reiniciar não deixa o que desfazer, mas troca tudo o que se sabia dos containers.
@@ -626,8 +635,10 @@ public final class RondaMonitor {
                 if case .tab = target { return await readHistory() }
                 await reload(entry.undo)
             } catch let error as ActionError where error.needsConfirmation {
+                reached[id] = nil
                 ask(error.message, target, on: id)
             } catch {
+                reached[id] = nil
                 finish(Self.failure(error), on: id)
                 if case .tab = target { return await readHistory() }
                 await reload(nil)

@@ -27,6 +27,7 @@ struct Brief: Encodable, Sendable, Equatable {
     /// Sem ação no app.
     var repeatedServers: [String]
     var orphans: [String]
+    var ports: [String]
 
     /// Os maiores apps bastam para explicar o peso da máquina.
     private static let apps = 8
@@ -56,6 +57,7 @@ struct Brief: Encodable, Sendable, Equatable {
                 warning: worktree.map { $0.ignoredFiles.isEmpty ? nil : "vão junto " + Format.count($0.ignoredFiles.count, "arquivo fora do git", "arquivos fora do git") } ?? row.action.flatMap { $0.effect == .end ? $0.confirmation : nil }
             )
         }
+        ports = snapshot.ports.map { "\($0.port): \(Self.program($0.name))" }
         repeatedServers = snapshot.repeatedCommands.map { "\(Self.program($0.name)): \($0.copies) cópias, \(Format.size($0.memoryBytes)) já somados nas sessões" }
         orphans = snapshot.orphans.map { "\(Self.program($0.name)): \(Format.size($0.memoryBytes)), no ar há \(Format.elapsed(from: $0.startedAt, to: snapshot.generatedAt))" }
     }
@@ -68,7 +70,7 @@ struct Brief: Encodable, Sendable, Equatable {
         case .app: "app do Mac"
         case .program: "programa em segundo plano"
         case .simulator: "simulador ligado"
-        case .background, .orphan, .repeated, .process, .container: "sistema"
+        case .background, .orphan, .repeated, .process, .container, .port: "sistema"
         }
     }
 

@@ -19,6 +19,7 @@ import SwiftUI
             subject: "Corrigir o login pelo celular", request: "o botão de entrar some quando o teclado abre, dá uma olhada?",
             reply: "O botão agora sobe junto com o teclado. Falta conferir num aparelho com tela pequena.", branch: "fix/login-button"
         )
+        monitor.showsSampleGrowth = CommandLine.arguments.contains("--crescendo")
         monitor.setOpen(true)
         Task {
             while !states, monitor.board == nil { try? await Task.sleep(for: .milliseconds(100)) }
@@ -27,6 +28,7 @@ import SwiftUI
             // Abre as linhas feitas de outras, como a do Docker.
             if CommandLine.arguments.contains("--partes") { for id in ["docker|aberto", "segundo-plano"] { monitor.setExpanded(id, true) } }
             // Abre uma linha como o clique faz. As abas são de mentira.
+            if CommandLine.arguments.contains("--portas") { monitor.setExpanded("portas", true) }
             if let title = option("--abrir"), let row = (monitor.board.map { $0.groups.flatMap { $0.rows + $0.quiet } + $0.repeated + $0.orphans } ?? []).first(where: { $0.title == title || $0.id.hasPrefix(title) }) {
                 if let group = monitor.board?.groups.first(where: { ($0.rows + $0.quiet).contains { $0.id == row.id } }) { monitor.setExpanded(group.id, true) }
                 if row.kind == .repeated { monitor.setExpanded("repetidos", true) }

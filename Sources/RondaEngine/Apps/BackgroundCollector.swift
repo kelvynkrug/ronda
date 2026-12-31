@@ -27,6 +27,7 @@ public struct BackgroundItem: Codable, Sendable, Equatable {
     public var startedAt: Date
     /// Onde ele roda. O mesmo programa aberto em duas pastas atende a dois projetos, e cada um tem a própria linha.
     public var folder: String?
+    public var growth: Growth?
 }
 
 enum BackgroundCollector {

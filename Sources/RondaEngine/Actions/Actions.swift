@@ -241,6 +241,7 @@ extension Snapshot {
     func target(of row: Board.Row) -> ActionTarget? {
         if row.id == Board.dockerId { return dockerApp.map(ActionTarget.app) }
         if row.id == Board.dockerMemoryId { return dockerApp.map(ActionTarget.restartDocker) }
+        if let owner = portOwner(row.id) { return Board.owner(owner, self).flatMap(target) }
         if let app = apps.first(where: { Board.rowId($0) == row.id }) { return .app(app) }
         if let item = background.items.first(where: { Board.rowId($0) == row.id }) { return .background(item) }
         if let item = process(row.id) { return .process(item) }

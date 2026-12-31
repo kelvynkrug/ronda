@@ -3,7 +3,7 @@ import Foundation
 /// O que o popover mostra, já decidido e em texto. A interface só desenha.
 public struct Board: Sendable, Equatable {
     public struct Row: Identifiable, Sendable, Equatable {
-        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background, program, simulator, process, container }
+        public enum Kind: Sendable { case session, stack, worktree, app, repeated, orphan, background, program, simulator, process, container, port }
         /// `safe`: pode sair sem perda. `attention`: pede uma olhada. `live`: em uso agora. `quiet`: sem pendência.
         /// `unsure`: o app não conseguiu julgar.
         public enum Tone: Sendable { case safe, attention, live, quiet, unsure }
@@ -34,6 +34,8 @@ public struct Board: Sendable, Equatable {
         public var opens = false
         /// Explicação no fim dos itens abertos.
         public var footnote: String?
+        /// A memória subiu e não voltou. O texto já vem no começo de `detail`.
+        public var isGrowing = false
 
         public var isDisk: Bool { kind == .worktree }
 
@@ -56,7 +58,7 @@ public struct Board: Sendable, Equatable {
         }
         /// Item de dentro que só se explica: sozinho, não dá para encerrar.
         public var isPiece: Bool { if kind == .process, case .explain = action?.effect { true } else { false } }
-        public var needsAttention: Bool { tone == .safe || tone == .attention }
+        public var needsAttention: Bool { tone == .safe || tone == .attention || isGrowing }
     }
 
     public struct Action: Sendable, Equatable {
@@ -113,7 +115,7 @@ public struct Board: Sendable, Equatable {
 
         /// O que pede uma olhada, por extenso, para quando o grupo está recolhido. `isSafe`: tudo pode sair sem perda.
         public var notice: (text: String, isSafe: Bool)? {
-            let items = rows + quiet, pending = items.filter { $0.tone == .attention }.count, safe = items.filter { $0.tone == .safe }.count + tasks.count
+            let items = rows + quiet, pending = items.filter { $0.tone == .attention || $0.isGrowing }.count, safe = items.filter { $0.tone == .safe && !$0.isGrowing }.count + tasks.count
             if pending > 0 { return ("\(pending + safe) para olhar", false) }
             return safe > 0 ? (Format.count(safe, "pode sair", "podem sair"), true) : nil
         }
@@ -160,6 +162,8 @@ public struct Board: Sendable, Equatable {
     public var needsAttention: Bool
     public var groups: [Group]
     public var repeated: [Row]
+    /// Quem ocupa cada porta, na ordem delas.
+    public var ports: [Row]
     public var orphans: [Row]
     /// Órfãos que o usuário mandou manter.
     public var kept: [Row]
@@ -269,6 +273,9 @@ public struct Board: Sendable, Equatable {
         let listed = Set(repeated.map(\.id))
         repeated = Self.stable(repeated + (previous?.repeated ?? []).filter { !listed.contains($0.id) && isHeld($0) }, previous?.repeated)
 
+        let portRows = Self.portRows(snapshot), listedPorts = Set(portRows.map(\.id))
+        ports = (portRows + (previous?.ports ?? []).filter { !listedPorts.contains($0.id) && isHeld($0) }).sorted { $0.id < $1.id }
+
         let orphansBefore = (previous?.orphans ?? []) + (previous?.kept ?? [])
         var orphanRows = snapshot.orphans.map { orphan in
             (keeping.contains(Self.keepKey(orphan)), Row(
@@ -313,7 +320,7 @@ public struct Board: Sendable, Equatable {
 
     private static func rows(_ project: Project, _ now: Date, named: Bool = false) -> [Row] {
         let cores = Double(max(ProcessInfo.processInfo.activeProcessorCount, 1))
-        let rows = project.stacks.map { row($0, now, cores, isStale: project.isStale($0, at: now)) } + project.sessions.map { row($0, now) } + project.worktrees.map { row($0, now) }
+        let rows = project.stacks.map { row($0, now, cores, isStale: project.isStale($0, at: now)) } + project.sessions.map { grown(row($0, now), $0.growth, now) } + project.worktrees.map { row($0, now) }
         guard named, project.path != nil else { return rows }
         // Fora do agrupamento por projeto, a linha precisa dizer de quem é. Vem no fim, para um nome comprido não esconder o estado.
         return rows.map { row in
@@ -439,7 +446,7 @@ public struct Board: Sendable, Equatable {
     /// Apps do Mac, o que o Docker ocupa além dos containers e a soma do segundo plano.
     private static func machineRows(_ snapshot: Snapshot) -> [Row] {
         var rows = snapshot.apps.map { app in
-            Row(
+            grown(Row(
                 id: rowId(app), kind: .app, title: app.name,
                 detail: Format.count(app.processCount, "processo", "processos") + (app.hostedSessions > 0 ? " · " + Format.count(app.hostedSessions, "sessão nele", "sessões nele") : ""),
                 tone: .quiet, bytes: app.memoryBytes, cpu: app.cpuPercent, provider: Provider(app), help: short(app.path),
@@ -447,7 +454,7 @@ public struct Board: Sendable, Equatable {
                     title: "Sair", confirmation: app.quittingWarning,
                     help: "Pede ao app para sair, como o ⌘Q. Se houver algo sem salvar, ele mesmo pergunta."
                 ) : Action(title: "Ver", effect: .explain(app.explanation), help: "O que é e por que não dá para fechar por aqui")
-            )
+            ), app.growth, snapshot.generatedAt)
         }
         if let docker = snapshot.docker { rows.append(row(docker, snapshot)) }
         if !snapshot.background.items.isEmpty { rows.append(row(snapshot.background, snapshot.generatedAt)) }
@@ -510,17 +517,20 @@ public struct Board: Sendable, Equatable {
     private static func row(_ background: Background, _ now: Date) -> Row {
         let shown = background.items.enumerated().filter { $0.offset == 0 || $0.element.kind != .program || $0.element.memoryBytes >= smallestProgram }.map(\.element)
         let small = background.items.filter { !shown.contains($0) }, programs = background.items.filter { $0.kind == .program }.count, simulators = background.items.count - programs
+        let growing = background.items.filter { $0.growth != nil }.count
         return Row(
             id: "segundo-plano", kind: .background, title: "Segundo plano",
             detail: [
+                growing > 0 ? "\(growing) crescendo" : nil,
                 simulators > 0 ? Format.count(simulators, "simulador ligado", "simuladores ligados") : nil, programs > 0 ? Format.count(programs, "programa", "programas") : nil,
             ].compactMap(\.self).joined(separator: " · "),
             tone: .quiet, bytes: background.memoryBytes, cpu: background.cpuPercent, help: "O que está rodando sem uma janela para mostrar. O que é do macOS não entra.",
-            action: Action(title: "Abrir", effect: .open, help: "Mostra o que está rodando e o que dá para encerrar"), parts: shown.map { row($0, now) },
+            action: Action(title: "Abrir", effect: .open, help: "Mostra o que está rodando e o que dá para encerrar"), parts: shown.map { grown(row($0, now), $0.growth, now) },
             footnote: [
                 small.isEmpty ? nil : "Mais \(Format.count(small.count, "programa pequeno", "programas pequenos")), \(Format.size(small.reduce(0) { $0 + $1.memoryBytes })).",
                 background.asideBytes == 0 ? nil : "Fora desta conta: \(Format.size(background.asideBytes)) do macOS, de terminais abertos e do que sustenta suas sessões.",
-            ].compactMap(\.self).joined(separator: " ")
+            ].compactMap(\.self).joined(separator: " "),
+            isGrowing: growing > 0
         )
     }
 
@@ -544,6 +554,15 @@ public struct Board: Sendable, Equatable {
                 + (working.isEmpty ? "" : "Trabalhando agora: \(names(working)). ") + "Encerrar \(Format.count(copies.count, "cópia", "cópias"))?",
             help: "Encerra as cópias de uma vez, com pergunta antes. As sessões continuam abertas."
         )
+    }
+
+    private static func grown(_ row: Row, _ growth: Growth?, _ now: Date) -> Row {
+        guard let growth else { return row }
+        var row = row
+        row.isGrowing = true
+        row.detail = "cresceu \(Format.size(growth.bytes)) em \(Format.elapsed(from: growth.since, to: now)) · " + row.detail
+        row.help = [row.help, "A memória subiu e não voltou. Abra a linha para ver o que pesa."].compactMap(\.self).joined(separator: "\n")
+        return row
     }
 
     private static func row(_ item: BackgroundItem, _ now: Date) -> Row {
@@ -677,6 +696,46 @@ public struct Board: Sendable, Equatable {
         return row
     }
 
+    /// Processo ou container de dentro de uma linha.
+    static func inner(_ id: String, _ snapshot: Snapshot) -> Row? {
+        if let item = snapshot.process(id) { return row(item, snapshot.generatedAt) }
+        return snapshot.container(id).map { row($0.container, in: $0.stack, snapshot.generatedAt, snapshot.load.cores) }
+    }
+
+    /// A linha de quem ocupa uma porta, onde quer que ele apareça.
+    static func owner(_ id: String, _ snapshot: Snapshot) -> Row? { owner(id, snapshot, catalog(snapshot)) }
+
+    private static func owner(_ id: String, _ snapshot: Snapshot, _ catalog: [(project: String?, row: Row)]) -> Row? {
+        // O programa pequeno só aparece somado no segundo plano.
+        inner(id, snapshot) ?? snapshot.background.items.first { rowId($0) == id }.map { row($0, snapshot.generatedAt) } ?? catalog.first { $0.row.id == id }?.row
+    }
+
+    private static func portRows(_ snapshot: Snapshot) -> [Row] {
+        guard !snapshot.ports.isEmpty else { return [] }
+        let catalog = catalog(snapshot)
+        return snapshot.ports.map { row($0, snapshot, catalog) }
+    }
+
+    /// A porta com o botão e a pergunta de quem a ocupa.
+    private static func row(_ use: PortUse, _ snapshot: Snapshot, _ catalog: [(project: String?, row: Row)]) -> Row {
+        let owner = use.owner.flatMap { Self.owner($0, snapshot, catalog) }, container = use.owner.flatMap(snapshot.container)
+        // De dentro de uma sessão ou de um app, o nome do programa sozinho não diz de onde ele veio.
+        let home = use.owner.flatMap { snapshot.process($0)?.owner }.flatMap { id in catalog.first { $0.row.id == id }?.row.title }
+        let folder = snapshot.background.items.first { rowId($0) == use.owner }?.folderName
+        let place = [container?.stack.name, home, folder, owner?.title].compactMap(\.self).first { $0 != use.name }
+        var row = Row(
+            id: rowId(use), kind: .port, title: "Porta \(use.port)", detail: [container.map { shortName($0.container, in: $0.stack) } ?? use.name, place, use.isLocalOnly ? nil : "aberta na rede"].compactMap(\.self).joined(separator: " · "),
+            tone: .quiet, bytes: owner?.bytes, cpu: owner?.cpu, provider: owner?.provider ?? .machine,
+            help: use.isLocalOnly ? "Só responde a este Mac." : "Outros aparelhos na mesma rede podem tentar se conectar."
+        )
+        if let action = owner?.action, action.effect == .end { row.action = action } else {
+            var reason = use.explanation
+            if case .explain(let text)? = owner?.action?.effect { reason = text }
+            row.action = Action(title: "Ver", effect: .explain(reason), help: "Quem é e como liberar a porta")
+        }
+        return row
+    }
+
     static func row(_ container: DockerContainer, in stack: DockerStack, _ now: Date, _ cores: Int) -> Row {
         Row(
             id: rowId(container), kind: .container, title: shortName(container, in: stack),
@@ -690,6 +749,7 @@ public struct Board: Sendable, Equatable {
         worktree.ignoredSummary.map { "Vão junto arquivos fora do git: \($0). Apagar?" }
     }
 
+    static func rowId(_ use: PortUse) -> String { "porta|\(String(format: "%05d", use.port))|\(use.owner ?? "\(use.pid)")" }
     static func rowId(_ command: RepeatedCommand) -> String { "\(command.name)#\(command.fingerprint)" }
     static func rowId(_ stack: DockerStack) -> String { "stack|\(stack.name)" }
     static func rowId(_ session: AgentSession) -> String { "sessao|\(session.pid)|\(session.startedAt.timeIntervalSince1970)" }

@@ -181,6 +181,8 @@ Junto entrou o acerto de tela pedido depois do uso real: cor só para estado, bo
 | Grupo recolhido diz o que há nele e dicas aparecem ao passar o mouse | `Board.swift`, `Controls.swift`, `Hint.swift` | Captura com dados reais e conferência no uso |
 | Conversas e pastas abrem em abas do iTerm | `SessionActions.swift` | Teste com abridor de mentira e um arquivo inofensivo aberto no iTerm real |
 | Clicar numa linha abre o que há dentro: do que se tratava a sessão, processos, containers, cópias de MCP, órfãos e abas do navegador | `Interior.swift`, `InteriorSimulator.swift`, `ProcessActions.swift`, `SessionStory.swift`, `BrowserTabs.swift`, `InsideViews.swift`, `Board.swift`, `RondaMonitor.swift` | Encerrar um filho não derruba o irmão nem o pai; o que sustenta sessão, terminal ou agente não ganha botão; nada de dentro chega à IA nem ao JSON; ações testadas só com processos do próprio teste, Docker e navegador de mentira |
+| Aviso de quem está crescendo | `Growth.swift`, `Board.swift` | Vazamento lento aparece; pico, abertura e crescimento pequeno não |
+| Portas em uso, com o botão de quem ocupa cada uma | `ListeningPorts.swift`, `PortUse.swift`, `Board.swift`, `RondaMonitor.swift` | A porta de um container para o container, a de um comando encerra o comando, e a sessão continua aberta |
 
 ## Revisão
 

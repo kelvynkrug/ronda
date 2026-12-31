@@ -20,6 +20,8 @@ public struct MachineApp: Codable, Sendable, Equatable {
     /// Sessões de agente abertas dentro dele, que cairiam junto.
     public var hostedSessions = 0
 
+    public var growth: Growth?
+
     /// Containers que param junto, quando ele é o Docker.
     public var containers = 0
     /// Criados com `--rm`: somem ao parar.
@@ -96,6 +98,7 @@ enum AppCollector {
         var background = Background()
         /// Processos de cada app, pelo caminho dele.
         var members: [String: [Int32]] = [:]
+        var dockerPids: Set<Int32> = []
     }
 
     /// Abaixo disto, o que não está no Dock entra na soma do segundo plano.
@@ -169,6 +172,7 @@ enum AppCollector {
         if !docker.isEmpty {
             let weight = weigh(docker)
             result.docker = weight
+            result.dockerPids = Set(docker.map(\.pid))
             result.dockerApp = running.first { ($0.path as NSString).lastPathComponent == "Docker.app" }.flatMap { app in
                 tree.byPid[app.pid].map {
                     MachineApp(pid: app.pid, name: "Docker", path: app.path, bundleId: app.bundleId, startedAt: $0.startedAt, memoryBytes: weight.memoryBytes, processCount: weight.processCount, canQuit: true)

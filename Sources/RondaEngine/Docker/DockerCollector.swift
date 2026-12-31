@@ -7,6 +7,7 @@ public enum DockerCollector {
         var project: String
         var workingDir: String
         var supabaseDir: String
+        var ports: String?
     }
 
     struct Usage: Equatable, Sendable {
@@ -16,7 +17,7 @@ public enum DockerCollector {
 
     // Rótulos pedidos um a um: a lista do `docker ps` vem separada por vírgula, e valor de rótulo pode ter vírgula.
     private static let rowTemplate = """
-        {"id":{{json .ID}},"name":{{json .Names}},"project":{{json (.Label "com.docker.compose.project")}},\
+        {"id":{{json .ID}},"ports":{{json .Ports}},"name":{{json .Names}},"project":{{json (.Label "com.docker.compose.project")}},\
         "workingDir":{{json (.Label "com.docker.compose.project.working_dir")}},\
         "supabaseDir":{{json (.Label "com.supabase.cli.workdir")}}}
         """
@@ -60,6 +61,16 @@ public enum DockerCollector {
 
     static func parseRows(_ text: String) -> [ContainerRow] {
         text.split(whereSeparator: \.isNewline).compactMap { try? JSONDecoder().decode(ContainerRow.self, from: Data($0.utf8)) }
+    }
+
+    private static func publishedPorts(_ text: String) -> [UInt16] {
+        var result = Set<UInt16>()
+        for entry in text.split(separator: ",") {
+            guard let match = entry.wholeMatch(of: #/\s*.+:([0-9]+)(?:-([0-9]+))?->[0-9]+(?:-[0-9]+)?\/tcp\s*/#),
+                  let first = UInt16(match.1), first > 0, let last = UInt16(match.2 ?? match.1), last >= first else { continue }
+            result.formUnion(first...last)
+        }
+        return result.sorted()
     }
 
     /// Aceita a saída única e a contínua, que intercala códigos ANSI de limpar a tela.
@@ -109,7 +120,8 @@ public enum DockerCollector {
                     let use = usage[row.id]
                     return DockerContainer(
                         id: row.id, name: row.name, startedAt: starts[row.id],
-                        memoryBytes: use?.memoryBytes, cpuPercent: use?.cpuPercent, isTemporary: temporary.contains(row.id)
+                        memoryBytes: use?.memoryBytes, cpuPercent: use?.cpuPercent, isTemporary: temporary.contains(row.id),
+                        ports: publishedPorts(row.ports ?? "")
                     )
                 }.sorted { ($0.memoryBytes ?? 0) > ($1.memoryBytes ?? 0) }
             )

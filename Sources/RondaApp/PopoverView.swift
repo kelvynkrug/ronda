@@ -91,9 +91,20 @@ struct PopoverView: View {
             ForEach(board.cards) { BatchCard(monitor: monitor, batch: $0) }
             ForEach(board.groups) { GroupView(monitor: monitor, board: board, group: $0, startsExpanded: startsExpanded) }
             if !board.repeated.isEmpty { repeated(board.repeated) }
+            if !board.ports.isEmpty { ports(board.ports) }
             OrphansView(monitor: monitor, orphans: board.orphans, kept: board.kept)
         }
         .padding(EdgeInsets(top: 2, leading: 12, bottom: 12, trailing: 12))
+    }
+
+    @ViewBuilder private func ports(_ rows: [Board.Row]) -> some View {
+        let isOpen = startsExpanded || monitor.isExpanded("portas", default: false)
+        SectionHeader(title: "Portas em uso", weight: "\(rows.count)", isExpanded: isOpen) { monitor.setExpanded("portas", !isOpen) }
+        if isOpen {
+            Text("Encerrar quem está na porta a libera. As de programas do sistema que a Ronda não pode ler ficam de fora.")
+                .font(.system(size: 11.5)).foregroundStyle(Theme.mudo).padding(.horizontal, 10).padding(.bottom, 6)
+            Card { ForEach(rows) { ActionRow(monitor: monitor, row: $0, value: $0.bytes == nil ? nil : $0.value(.memory), share: nil) } }
+        }
     }
 
     @ViewBuilder private func repeated(_ rows: [Board.Row]) -> some View {

@@ -17,6 +17,7 @@ public struct Snapshot: Codable, Sendable, Equatable {
     public var background = Background()
     /// O que há dentro de cada linha, processo por processo. Fica fora do JSON.
     var inside: [String: [ProcessItem]] = [:]
+    var ports: [PortUse] = []
 
     private enum CodingKeys: String, CodingKey {
         case generatedAt, memory, projects, repeatedCommands, orphans, warnings, load, apps, docker, dockerApp, background
@@ -26,6 +27,8 @@ public struct Snapshot: Codable, Sendable, Equatable {
         guard id.hasPrefix(ProcessItem.prefix) else { return nil }
         return inside.values.lazy.flatMap(\.self).first { $0.id == id }
     }
+
+    func portOwner(_ id: String) -> String? { ports.first { Board.rowId($0) == id }?.owner }
 
     func copies(of command: RepeatedCommand) -> [(session: AgentSession, item: ProcessItem)] {
         projects.flatMap(\.sessions).flatMap { session in
@@ -95,6 +98,7 @@ public struct AgentSession: Codable, Sendable, Equatable {
     public var backgroundSession: String?
     /// Comandos que o agente deixou rodando.
     public var openCommands = 0
+    public var growth: Growth?
 
     var displayName: String { name ?? "Sessão \(Provider(agent).title)" }
 }
@@ -108,6 +112,10 @@ public struct DockerContainer: Codable, Sendable, Equatable {
     public var cpuPercent: Double?
     /// Criado com `--rm`: o Docker o apaga ao parar.
     public var isTemporary = false
+    /// Portas publicadas no Mac.
+    var ports: [UInt16] = []
+
+    private enum CodingKeys: String, CodingKey { case id, name, startedAt, memoryBytes, cpuPercent, isTemporary }
 }
 
 public struct DockerStack: Codable, Sendable, Equatable {

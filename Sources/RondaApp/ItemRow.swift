@@ -26,6 +26,7 @@ struct ItemRow<Accessory: View>: View {
                 }
                 HStack(spacing: 6) {
                     RowMark(row: row)
+                    if row.isGrowing { VerdictMark(symbol: "arrow.up.right", color: Theme.ambar) }
                     Text(row.detail).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
                 }
             }
@@ -143,6 +144,7 @@ extension Board.Row.Kind {
         case .simulator: "iphone"
         case .process: "cpu"
         case .container: "shippingbox"
+        case .port: "network"
         }
     }
 }

@@ -30,7 +30,7 @@ Hoje descobrir isso exige `ps`, `docker stats` e `git worktree list` em vários 
 
 ## Fora da v1
 
-Portas em escuta, modelo local do `llama-server`, notificações, perfis, release pública. Ficam anotados para a v2.
+Modelo local do `llama-server`, notificações, perfis, release pública. Ficam anotados para a v2. As portas em escuta entraram depois da v1.
 
 ## Ideias da análise de produto
 
@@ -107,6 +107,18 @@ A lógica é testável: parsers de saída de `git` e `docker`, regra de estado d
 - Só dá para encerrar página de navegador, navegador sem janela, ferramenta ou comando de sessão, programa aberto por um app, app de simulador, órfão e filho de programa. Janela de app que não é navegador fica de fora, porque ficaria em branco. Também fica de fora tudo o que sustenta uma sessão, um terminal aberto ou a própria Ronda, e o programa que carrega um agente sem ser sessão, como o Codex que o chat do Orca mantém aberto.
 - Do que se tratava a sessão: assunto, último pedido, onde parou e branch, lidos do último 1 MB da conversa (8 MB se não bastar) só quando a linha está aberta. Medido em 30/12/2026: assunto e último pedido ficam nos últimos 31 KB, mesmo em arquivo de 1,5 GB. Mensagens internas, de ajudantes e de aviso ficam de fora.
 - Abas do navegador (Chrome, Brave, Edge, Vivaldi e Chromium): título e site, pelo AppleScript, falando com o processo pelo número dele, para não pegar um navegador de teste. O macOS pede a permissão uma vez, só depois do clique em "Ver abas". O app não tem assinatura de desenvolvedor, então pode pedir de novo ao reinstalar. Abas anônimas são só contadas.
+
+### Quem está crescendo
+
+- Sessão, app ou programa cuja memória subiu pelo menos 500 MB e 50% nas últimas 6 horas e não voltou ganha uma seta âmbar e "cresceu 1,1 GB em 2 h" no começo da linha, e conta em "para olhar". O botão é o de sempre.
+- Compara o menor peso dos últimos 5 minutos com o menor de antes, para um pico de compilação não contar. Os 10 primeiros minutos do programa ficam de fora, porque todo programa cresce ao abrir. Estável por 6 horas, o tamanho novo vira o normal.
+- As leituras, uma por minuto, ficam só na memória da Ronda: ao reabrir o app a contagem recomeça.
+
+### Portas em uso
+
+- TCP em escuta, lido direto do sistema a cada amostra (2 ms para 646 processos em 30/12/2026). Ficam de fora as portas de 49152 em diante, que o macOS sorteia para uso interno, a menos que um container as publique, e as de processos que só o administrador pode ler.
+- Cada porta traz o botão e a pergunta de quem a ocupa: o comando dentro da sessão, o container, o programa em segundo plano ou o app. Sem dono conhecido, a linha explica. As portas 5000 e 7000 costumam ser do Receptor AirPlay, que se desliga nos Ajustes.
+- "Aberta na rede" quer dizer que ela não escuta só neste Mac.
 
 ### Docker
 
@@ -210,7 +222,7 @@ Sem cuidado, `claude -p` sobe como agente completo, com as ferramentas e os MCPs
 
 ### O que sai da máquina
 
-- Vai: nome de projeto, sessão, branch, stack e app, com peso, CPU, estado em texto, se está em uso, se sai sem perda e a ação que o app oferece. Também os mostradores, os MCPs repetidos e os órfãos, só com nome e peso.
+- Vai: nome de projeto, sessão, branch, stack e app, com peso, CPU, estado em texto, se está em uso, se sai sem perda e a ação que o app oferece. Também os mostradores, os MCPs repetidos e os órfãos, só com nome e peso, e as portas em uso, só com número e nome do programa.
 - Não vai: caminho de projeto, linha de comando, variável de ambiente, pid, conta, id de conversa e nome de arquivo. Dos arquivos fora do git vai só a contagem. Os itens levam ids opacos, que só valem naquela conversa.
 - Também não vai nada do que aparece ao abrir uma linha: processos de dentro, trechos da conversa, títulos e sites das abas. Trechos e abas existem só na tela, enquanto a linha está aberta: não entram no retrato, no JSON do `ronda-cli` nem no histórico.
 - O nome de uma sessão é o título da conversa, e pode dizer sobre o que ela é. A tela avisa, antes da primeira pergunta, o que vai e para onde.

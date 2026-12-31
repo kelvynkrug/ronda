@@ -87,6 +87,14 @@ private func file(_ json: String) throws -> SessionFile { try JSONDecoder().deco
 }
 
 @Suite struct DockerTests {
+    @Test func onlyPublishedTCPPortsOnTheHost() throws {
+        let rows = DockerCollector.parseRows("""
+            {"id":"a","name":"api","project":"","workingDir":"","supabaseDir":"","ports":"80/tcp, 0.0.0.0:8000-8002->80-82/tcp, [::]:8000-8002->80-82/tcp, 127.0.0.1:3000->8080/tcp, :::9000->90/tcp, 0.0.0.0:53->53/udp"}
+            """)
+        let container = try #require(DockerCollector.group(rows: rows, usage: [:], starts: [:]).first?.containers.first)
+        #expect(container.ports == [3000, 8000, 8001, 8002, 9000])
+    }
+
     @Test func groupsByStackWithPath() {
         let rows = DockerCollector.parseRows("""
             {"id":"a","name":"db","project":"padaria","workingDir":"","supabaseDir":"/p/padaria"}

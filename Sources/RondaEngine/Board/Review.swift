@@ -19,7 +19,8 @@ public struct Review: Sendable, Equatable {
     /// Linha dela na lista.
     public var row: String { Board.rowId(worktree) }
     /// Onde aparece o andamento das ações da folha.
-    public var activity: String { "folha|\(worktree.path)" }
+    public var activity: String { Self.prefix + worktree.path }
+    static let prefix = "folha|"
     public var title: String { worktree.title }
     public var project: String { (worktree.repository as NSString).lastPathComponent }
     public var work: LooseWork? { if case .ready(let work) = reading { work } else { nil } }

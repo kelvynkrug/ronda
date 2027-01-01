@@ -18,7 +18,7 @@ struct HeaderView: View {
             RadarMark(size: 20)
             Text("Ronda").font(Theme.rounded(15)).padding(.leading, 5).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            if let note { Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).lineLimit(1).padding(.trailing, 4) }
+            if let note = monitor.freshness { Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).lineLimit(1).padding(.trailing, 4) }
             if !board.warnings.isEmpty {
                 Button { isPinned.toggle() } label: {
                     Image(systemName: "exclamationmark.triangle").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ambar).frame(width: 28, height: 28)
@@ -54,15 +54,6 @@ struct HeaderView: View {
         .shadow(color: .black.opacity(0.5), radius: 18, y: 10)
     }
 
-    /// Só aparece quando há algo a dizer: no dia a dia a leitura é sempre de agora.
-    private var note: String? {
-        if monitor.isScanning { return "varrendo worktrees…" }
-        return switch board.remote {
-        case .unconfirmed: "main remota sem leitura"
-        case .read(let date) where Date().timeIntervalSince(date) > 600: "main lida há \(Format.elapsed(from: date, to: Date()))"
-        case .none, .read: nil
-        }
-    }
 }
 
 struct HistoryHeader: View {
@@ -88,8 +79,8 @@ struct SweepCard: View {
             Image(systemName: "sparkles").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.menta)
                 .frame(width: 34, height: 34).background(Theme.menta.opacity(0.18), in: Circle())
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(Theme.rounded(14))
-                Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
+                Text(sweep.offer).font(Theme.rounded(14))
+                Text(sweep.offerNote).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
             }
             .lineLimit(1).minimumScaleFactor(0.85)
             Spacer(minLength: 4)
@@ -104,16 +95,5 @@ struct SweepCard: View {
         )
         .overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.menta.opacity(0.22)) }
         .accessibilityElement(children: .contain)
-    }
-
-    /// Apagar worktree só manda para a Lixeira, então disco não entra em "liberar".
-    private var title: String {
-        let freed = sweep.freed
-        if freed.memory > 0 { return "Dá para liberar até " + Format.size(freed.memory) }
-        return freed.disk > 0 ? Format.size(freed.disk) + " podem ir para a Lixeira" : "Há itens parados para encerrar"
-    }
-
-    private var note: String {
-        sweep.note + " sem uso" + (sweep.freed.memory > 0 && sweep.freed.disk > 0 ? " · \(Format.size(sweep.freed.disk)) vão para a Lixeira" : "")
     }
 }

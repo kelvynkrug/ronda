@@ -111,7 +111,7 @@ struct PopoverView: View {
         let isOpen = startsExpanded || monitor.isExpanded("esquecido", default: false)
         SectionHeader(title: "Trabalho esquecido", weight: Format.count(rows.count, "worktree", "worktrees"), isExpanded: isOpen) { monitor.setExpanded("esquecido", !isOpen) }
         if isOpen {
-            Text("Fora da main e sem ninguém mexer há mais de 3 dias, começando pelo mais antigo. Revise para levar para a main, ou apague a pasta.")
+            Text(Board.forgottenNote)
                 .font(.system(size: 11.5)).foregroundStyle(Theme.mudo).padding(.horizontal, 10).padding(.bottom, 6)
             Card { ForEach(rows) { ActionRow(monitor: monitor, row: $0, value: $0.age, share: nil) } }
         }
@@ -121,7 +121,7 @@ struct PopoverView: View {
         let isOpen = startsExpanded || monitor.isExpanded("portas", default: false)
         SectionHeader(title: "Portas em uso", weight: "\(rows.count)", isExpanded: isOpen) { monitor.setExpanded("portas", !isOpen) }
         if isOpen {
-            Text("Encerrar quem está na porta a libera. As de programas do sistema que a Ronda não pode ler ficam de fora.")
+            Text(Board.portsNote)
                 .font(.system(size: 11.5)).foregroundStyle(Theme.mudo).padding(.horizontal, 10).padding(.bottom, 6)
             Card { ForEach(rows) { ActionRow(monitor: monitor, row: $0, value: $0.bytes == nil ? nil : $0.value(.memory), share: nil) } }
         }

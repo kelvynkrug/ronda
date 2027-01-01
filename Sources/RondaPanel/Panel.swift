@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import RondaEngine
@@ -24,6 +25,7 @@ public final class Panel {
     static let port: UInt16 = 47381
 
     private let monitor: RondaMonitor
+    private let conversation: Conversation?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let tailnet: Tailnet
     @ObservationIgnored private let web: URL?
@@ -38,8 +40,18 @@ public final class Panel {
     /// Fluxos abertos. O celular renova o dele a cada minuto, e entre um e outro a tela continua contando como aberta.
     @ObservationIgnored private var viewers = 0
     @ObservationIgnored private var leaving: Task<Void, Never>?
-    @ObservationIgnored private var board: PhoneBoard?
-    private var opened: String?
+    private var place = Place()
+    /// Todo `open` pede um retrato inteiro de volta, mesmo que nada tenha mudado: o celular espera por ele para soltar os botões.
+    private var visits = 0
+    /// As duas guardam quem já estava na tela, para as linhas não pularem.
+    @ObservationIgnored private var home: PhoneBoard?
+    @ObservationIgnored private var list: Board?
+    /// Linhas do último retrato enviado. Só elas recebem comando.
+    @ObservationIgnored private var shown: Set<String> = []
+    private var metric: Baseline.Summary?
+    private var inverses: [Int: RuleChange] = [:]
+    private var removedFolders: [ProjectFolder] = []
+    @ObservationIgnored private var version = ""
     @ObservationIgnored private var replies: [(id: UUID, reply: Reply)] = []
 
     @ObservationIgnored var grace: TimeInterval = 6
@@ -49,12 +61,13 @@ public final class Panel {
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var watching: Task<Void, Never>?
 
-    public convenience init(monitor: RondaMonitor) {
-        self.init(monitor: monitor, directory: History.defaultDirectory, defaults: .standard, tailnet: Tailnet(), web: Self.bundledWeb, port: Self.port)
+    public convenience init(monitor: RondaMonitor, conversation: Conversation) {
+        self.init(monitor: monitor, conversation: conversation, directory: History.defaultDirectory, defaults: .standard, tailnet: Tailnet(), web: Self.bundledWeb, port: Self.port)
     }
 
-    init(monitor: RondaMonitor, directory: URL, defaults: UserDefaults, tailnet: Tailnet, web: URL?, port: UInt16) {
+    init(monitor: RondaMonitor, conversation: Conversation? = nil, directory: URL, defaults: UserDefaults, tailnet: Tailnet, web: URL?, port: UInt16) {
         self.monitor = monitor
+        self.conversation = conversation
         self.defaults = defaults
         self.tailnet = tailnet
         self.web = web
@@ -98,6 +111,7 @@ public final class Panel {
         phase = .starting
         do {
             guard let web, FileManager.default.fileExists(atPath: web.appendingPathComponent("index.html").path) else { throw PanelError("Faltam os arquivos da página. Instale a Ronda de novo.") }
+            version = Self.version(of: web)
             let found = try await tailnet.identity()
             let server = HTTPServer(died: { [weak self] in Task { await self?.fail("O painel parou de responder.") } }) { [weak self] request in
                 await self?.respond(to: request) ?? Response(status: 404)
@@ -188,6 +202,7 @@ public final class Panel {
     @discardableResult public func unpair() -> Bool {
         do { try pairing.unpair() } catch { return false }
         lastSeen = nil
+        removedFolders = []
         server?.closeAll()
         return true
     }
@@ -196,10 +211,19 @@ public final class Panel {
 
     private static let files: [String: (name: String, type: String)] = [
         "/": ("index.html", "text/html; charset=utf-8"), "/app.css": ("app.css", "text/css; charset=utf-8"),
+        "/desenho.js": ("desenho.js", "text/javascript; charset=utf-8"), "/telas.js": ("telas.js", "text/javascript; charset=utf-8"),
         "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
         "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
         "/icon-180.png": ("icon-180.png", "image/png"),
     ]
+
+    private static let versionMark = "VERSAO-DA-PAGINA"
+
+    private static func version(of web: URL) -> String {
+        var digest = SHA256()
+        for name in ["index.html", "app.css", "desenho.js", "telas.js", "app.js"] { digest.update(data: (try? Data(contentsOf: web.appendingPathComponent(name))) ?? Data()) }
+        return digest.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
 
     func respond(to request: Request) async -> Response {
         guard let identity else { return Response(status: 404) }
@@ -209,7 +233,8 @@ public final class Panel {
         guard request.headers["tailscale-user-login"] == identity.login else { return Response(status: 403) }
 
         if request.method == "GET", let file = Self.files[request.path] {
-            guard let web, let data = try? Data(contentsOf: web.appendingPathComponent(file.name)) else { return Response(status: 404) }
+            guard let web, var data = try? Data(contentsOf: web.appendingPathComponent(file.name)) else { return Response(status: 404) }
+            if file.name == "index.html" { data = Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: Self.versionMark, with: version).utf8) }
             return Response(status: 200, type: file.type, body: .data(data))
         }
         if request.method == "POST" {
@@ -251,17 +276,18 @@ public final class Panel {
         let device = pairing.device
         let task = Task {
             let end = Date() + Self.streamLife
-            var last: Data?
+            var last: Data?, seen = visits
             while !Task.isCancelled, Date() < end, pairing.device == device {
                 let (changes, changed) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
                 let state = withObservationTracking {
                     // Pareado outro iPhone, o fluxo deste acaba na hora.
-                    _ = pairing.device
+                    _ = (pairing.device, visits)
                     return encodedState()
                 } onChange: { changed.yield() }
                 // Linha vazia só para o celular saber que o Mac continua aí.
-                continuation.yield((state == last ? Data() : state) + Data("\n".utf8))
-                last = state
+                let isNews = state != last || visits != seen, line = state + Data("\n".utf8)
+                if case .dropped(let lost) = continuation.yield(isNews ? line : Data("\n".utf8)), !isNews, lost.count > 1 { continuation.yield(line) }
+                (last, seen) = (state, visits)
                 let timer = Task {
                     try? await Task.sleep(for: .seconds(Self.heartbeat))
                     changed.yield()
@@ -292,16 +318,22 @@ public final class Panel {
             try? await Task.sleep(for: .seconds(grace))
             guard !Task.isCancelled, let self, self.viewers == 0 else { return }
             self.monitor.setOpen(false, on: .phone)
-            self.board = nil
-            self.opened = nil
+            (self.place, self.home, self.list, self.shown) = (Place(), nil, nil, [])
         }
     }
 
+    private func currentList() -> Board? { monitor.phoneList(Arrangement(grouping: place.grouping, order: place.order), after: list) }
+
     private func encodedState() -> Data {
-        board = monitor.phoneBoard(after: board)
+        home = monitor.phoneBoard(after: home)
+        list = currentList()
+        var painter = PanelPainter(monitor, conversation, place, home: home, list: list)
+        (painter.metric, painter.undoableRules, painter.removedFolders) = (metric, Set(inverses.keys), removedFolders)
+        let state = painter.paint(version: version)
+        shown = painter.shown
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        return (try? encoder.encode(PanelState(board, monitor, opened: opened))) ?? Data("{}".utf8)
+        return (try? encoder.encode(state)) ?? Data("{}".utf8)
     }
 
     // MARK: comandos
@@ -314,29 +346,186 @@ public final class Panel {
     }
 
     private func execute(_ command: Command) -> Reply {
-        if command.kind == .open {
-            opened = command.row
-            return Reply()
-        }
-        // Só o que está na tela do celular pode receber comando.
-        guard let id = command.row, let item = monitor.phoneBoard(after: board)?.items.first(where: { $0.id == id }) else { return .changed }
-        let activity = monitor.activities[id]
         switch command.kind {
-        case .open: break
-        case .act:
-            switch item.row.action?.effect {
-            case .end, .explain: monitor.act(on: id, from: .phone, seen: command.seen)
-            default: return .changed
-            }
-        case .confirm:
-            guard let question = command.question, monitor.confirm(id, number: question) else { return .changed }
-        case .cancel:
-            if activity?.isQuestion == true { guard let question = command.question, monitor.phoneQuestion(on: id) == question else { return .changed } }
-            monitor.dismiss(id)
-        case .undo:
-            guard case .done(_, let entry?) = activity, entry.id == command.entry else { return .changed }
-            monitor.undo(entry, on: id, from: .phone)
+        case .open: return command.place.map(go) ?? .changed
+        case .refresh: refresh()
+        case .measure: Task { await monitor.readDisk(fresh: true) }
+        case .act, .trash, .confirm, .cancel, .undo, .keep, .closeTab, .revealFolder, .start, .step, .run:
+            // Só o que está na tela do celular pode receber comando.
+            guard let id = command.row, shown.contains(id) else { return .changed }
+            return execute(command, on: id)
+        case .discard, .trashSheet, .take, .account, .resume, .terminal, .reveal: return executeOnSheet(command)
+        case .ask, .stop, .retry, .renew, .reset, .applyRule, .undoRule: return converse(command)
+        case .rule: return change(command)
+        case .folder: return folder(command)
         }
         return Reply()
     }
+
+    private func go(_ wanted: Place) -> Reply {
+        var wanted = wanted
+        wanted.open = Array(wanted.open.suffix(6))
+        let before = place
+        place = wanted
+        visits += 1
+        // Como ao abrir o popover: numa aba recém-aberta a ordem volta a ser por peso.
+        if before.tab != wanted.tab, !monitor.isHolding(on: .phone) { (home, list) = (nil, nil) }
+        monitor.openOnPhone(wanted.open)
+        if before.tab != wanted.tab {
+            if wanted.tab == .disk { Task { await monitor.readDisk() } }
+            if wanted.tab == .more { Task { metric = try? await monitor.recentBaseline() } }
+        }
+        return Reply()
+    }
+
+    private func refresh() {
+        let done = monitor.refresh(from: .phone)
+        Task {
+            await done.value
+            if !monitor.isHolding(on: .phone) { (home, list) = (nil, nil) }
+        }
+    }
+
+    private func execute(_ command: Command, on id: String) -> Reply {
+        let activity = monitor.activity(id, on: .phone)
+        switch command.kind {
+        case .act:
+            // Vindo da folha, traz também o commit que estava nela.
+            if let commit = command.commit {
+                guard let review = monitor.review(on: .phone), review.row == id, review.worktree.head == commit, !review.isGone else { return .changed }
+            }
+            switch monitor.row(id).map(monitor.onPhone)?.action?.effect {
+            case .end, .explain, .reveal, .launch: monitor.act(on: id, from: .phone, seen: command.seen)
+            case .review, .open, nil: return .changed
+            }
+        case .trash: monitor.trashFolder(on: id, from: .phone)
+        case .confirm:
+            guard let question = command.question, monitor.confirm(id, number: question) else { return .changed }
+        case .cancel:
+            if let batch = currentList()?.batch(id) {
+                guard batch.isActive, batch.phase != .confirming || batch.number == command.question else { return .changed }
+            } else if monitor.activities[id]?.isQuestion == true {
+                // Uma pergunta feita no Mac nesse meio tempo não tem número aqui.
+                guard let question = command.question, monitor.phoneQuestion(on: id) == question else { return .changed }
+            }
+            monitor.dismiss(id)
+        case .undo:
+            var offered = [monitor.outcome(of: id)] + (monitor.history ?? []).filter { RondaMonitor.historyRow($0) == id }
+            if case .done(_, let entry)? = activity { offered.append(entry) }
+            guard let entry = offered.compactMap(\.self).first(where: { $0.id == command.entry && $0.canUndo }) else { return .changed }
+            monitor.undo(entry, on: id, from: .phone)
+        case .keep:
+            guard let keep = command.on, let row = currentList().flatMap({ list in (keep ? list.orphans : list.kept).first { $0.id == id } }) else { return .changed }
+            monitor.setKept(row, keep)
+        case .closeTab:
+            for (app, tabs) in monitor.tabs(on: .phone) {
+                guard case .ready(let listing) = tabs.state, let tab = listing.tabs.first(where: { RondaMonitor.tabRow($0, app) == id }) else { continue }
+                monitor.close(tab, in: app, from: .phone)
+                return Reply()
+            }
+            return .changed
+        case .revealFolder: monitor.revealFolder(of: id, from: .phone)
+        case .start:
+            guard let batch = currentList()?.batch(id), !batch.isActive else { return .changed }
+            monitor.start(batch, from: .phone)
+        case .step:
+            guard let batch = asked(command, id), let step = batch.steps.first(where: { $0.id == command.step }) else { return .changed }
+            // O celular diz como quer o item, e não "inverta": o pedido repetido não o desmarca de novo.
+            if step.isIncluded != command.on { monitor.toggle(step, in: batch) }
+        case .run:
+            guard let batch = asked(command, id), let steps = command.steps, Set(steps) == Set(batch.included.map(\.id)) else { return .changed }
+            monitor.confirm(batch)
+        default: return .changed
+        }
+        return Reply()
+    }
+
+    /// A conferência que o celular abriu e ainda mostra.
+    private func asked(_ command: Command, _ id: String) -> Batch? {
+        currentList()?.batch(id).flatMap { $0.phase == .confirming && $0.number != nil && $0.number == command.question ? $0 : nil }
+    }
+
+    /// Todo pedido da folha leva a worktree e o commit que estavam na tela.
+    private func executeOnSheet(_ command: Command) -> Reply {
+        guard let review = monitor.review(on: .phone), review.row == command.row, review.worktree.head == command.commit, !review.isGone else { return .changed }
+        switch command.kind {
+        case .discard: monitor.discardReviewed(from: .phone)
+        case .trashSheet: monitor.trashReviewedFolder(from: .phone)
+        case .take:
+            // A sessão abre numa conta, e o diagnóstico do código vai junto.
+            guard review.account.name == command.account else { return .changed }
+            monitor.takeReviewedToMain(from: .phone)
+        case .account:
+            guard let account = review.accounts.first(where: { $0.name == command.account }) else { return .changed }
+            monitor.choose(account, on: .phone)
+        case .resume: monitor.resumePast(from: .phone)
+        case .terminal: monitor.openTerminal(from: .phone)
+        case .reveal: monitor.revealReviewed(from: .phone)
+        default: return .changed
+        }
+        return Reply()
+    }
+
+    private func converse(_ command: Command) -> Reply {
+        guard let conversation else { return .changed }
+        switch command.kind {
+        case .ask:
+            guard let text = command.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return .changed }
+            guard !conversation.isThinking else { return Reply(ok: false, text: "A Ronda ainda está respondendo a pergunta anterior.") }
+            conversation.ask(text)
+        case .stop: conversation.stop()
+        case .reset:
+            guard conversation.turns.last?.id == command.turn else { return .changed }
+            conversation.reset()
+        default:
+            guard let turn = conversation.turns.last, turn.id == command.turn else { return .changed }
+            switch command.kind {
+            case .retry: conversation.retry()
+            case .renew: conversation.refresh()
+            case .applyRule:
+                guard let change = turn.rule else { return .changed }
+                inverses[turn.id] = change.inverse(in: monitor.rules)
+                monitor.change(change)
+            default:
+                guard turn.rule?.isApplied(in: monitor.rules) == true, let inverse = inverses.removeValue(forKey: turn.id) else { return .changed }
+                monitor.change(inverse)
+            }
+        }
+        return Reply()
+    }
+
+    private func change(_ command: Command) -> Reply {
+        if let hours = command.hours {
+            guard CleaningRules.choices.contains(hours) else { return .changed }
+            switch command.row {
+            case "sessions": monitor.change(.sessions(hours: hours))
+            case "stacks": monitor.change(.stacks(hours: hours))
+            default: return .changed
+            }
+            return Reply()
+        }
+        guard let isOn = command.on, let project = monitor.ruleProjects.first(where: { $0.id == command.row }) else { return .changed }
+        monitor.change(.project(id: project.id, name: project.name, isSpared: !isOn))
+        return Reply()
+    }
+
+    /// Só tira o que está na lista e só devolve o que saiu dela: pasta nova se escolhe no Mac.
+    private func folder(_ command: Command) -> Reply {
+        let listed = monitor.folders.first { $0.path == command.row }
+        if command.on == false {
+            guard var folder = listed, folder.state != .removed else { return .changed }
+            monitor.removeFolder(folder)
+            folder.state = .removed
+            removedFolders = removedFolders.filter { $0.path != folder.path } + [folder]
+            return Reply()
+        }
+        guard let folder = [listed].compactMap(\.self).first(where: { $0.state == .removed }) ?? removedFolders.first(where: { $0.path == command.row }) else { return .changed }
+        do { try monitor.addFolder(folder.path) } catch { return Reply(ok: false, text: (error as? ActionError)?.message.capitalizedFirst ?? "Não deu para incluir a pasta.") }
+        removedFolders.removeAll { $0.path == folder.path }
+        return Reply()
+    }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

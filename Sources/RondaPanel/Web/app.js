@@ -1,171 +1,74 @@
 'use strict';
-const CHAVE = 'ronda-segredo', SVG = 'http://www.w3.org/2000/svg';
+const CHAVE = 'ronda-segredo', ARRANJO = 'ronda-arranjo', VERSAO = 'ronda-versao';
 const segredo = {
   get: () => localStorage.getItem(CHAVE),
   set: v => v ? localStorage.setItem(CHAVE, v) : localStorage.removeItem(CHAVE),
 };
 
-/* ---------- desenho: a tela é refeita a cada retrato, mexendo só no que mudou ---------- */
-// Tudo o que vem do Mac entra como texto, nunca como HTML.
-const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(2).filter(k => k != null && k !== false && k !== '') });
-
-function nasce(v) {
-  if (typeof v !== 'object') return document.createTextNode(v);
-  const e = ['svg', 'path'].includes(v.tag) ? document.createElementNS(SVG, v.tag) : document.createElement(v.tag);
-  e._tag = v.tag; e._k = v.props.key; e._p = {};
-  muda(e, v);
-  return e;
-}
-function muda(e, v) {
-  if (typeof v !== 'object') { if (e.data !== String(v)) e.data = v; return; }
-  for (const nome of new Set([...Object.keys(e._p), ...Object.keys(v.props)])) {
-    const novo = v.props[nome], velho = e._p[nome];
-    if (novo === velho || nome === 'key') continue;
-    if (nome === 'largura') e.style.width = novo;
-    else if (nome === 'disabled') e.disabled = !!novo;
-    else if (novo == null || novo === false) e.removeAttribute(nome);
-    else e.setAttribute(nome, novo);
-  }
-  e._p = v.props;
-  filhos(e, v.kids);
-}
-const serve = (n, v) => typeof v === 'object' ? n._tag === v.tag : n.nodeType === 3;
-function filhos(pai, kids) {
-  const chaves = new Map([...pai.childNodes].filter(n => n._k != null).map(n => [n._k, n]));
-  let aqui = pai.firstChild;
-  for (const v of kids) {
-    const k = typeof v === 'object' ? v.props.key : null;
-    let n = k != null ? chaves.get(k) : aqui && aqui._k == null ? aqui : null;
-    if (n && serve(n, v)) muda(n, v); else n = nasce(v);
-    if (n === aqui) aqui = aqui.nextSibling; else pai.insertBefore(n, aqui);
-  }
-  while (aqui) { const fora = aqui; aqui = aqui.nextSibling; fora.remove(); }
-}
-
 /* ---------- estado ---------- */
-let tela = null;          // último retrato do Mac
-let desde = null;         // quando ele chegou
+let tela = null;          // último retrato do Mac, com a aba à vista
+let guardadas = {};       // último retrato de cada aba, só em memória
+let pilhas = {};          // detalhes que cada aba tinha abertos
+let desde = null;         // quando o último retrato chegou
 let mudo = false;         // o Mac parou de responder
 let antigo = false;       // voltou da suspensão e ainda não chegou retrato novo
-let tocada = false;       // a linha aberta foi escolha da pessoa
-let aberta = null;        // linha com o detalhe à vista
+let chegando = false;     // trocou de aba e o retrato dela ainda não veio
+let tocada = false;       // o detalhe aberto foi escolha da pessoa
 let aviso = '';           // texto da tela de pareamento
 let noSafari = false;     // escolheu parear sem instalar
-const pedindo = new Set();
+let mostrador = null;     // mostrador com a explicação aberta
+let novaConversa = false; // perguntando se começa outra conversa
+let chegou = false;       // resposta nova com a pessoa em outra aba
+let rascunho = '';        // pergunta ainda não enviada
+const lugar = { tab: 'home', open: [], grouping: 'project', order: 'memory', ...arranjo() };
+const abertas = new Map();  // títulos e listas que a pessoa abriu ou fechou
+const pedindo = new Set();  // linhas com pedido a caminho
+const quero = new Map();    // como a pessoa deixou uma chave, até o Mac confirmar
 const cabeLado = matchMedia('(min-width: 560px) and (min-height: 480px)');
 const instalado = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
-let dedo = false, pendente = false, soltando = 0, ordem = '', mexeu = -1e9;
-const trava = () => mudo || antigo;
-function pinta() {
+function arranjo() {
+  try { const { grouping, order } = JSON.parse(localStorage.getItem(ARRANJO)); return grouping && order ? { grouping, order } : {}; } catch { return {}; }
+}
+const aberta = () => lugar.open.at(-1);
+const trava = () => mudo || antigo || chegando;
+const ligada = (chave, padrao = false) => abertas.has(chave) ? abertas.get(chave) : padrao;
+
+/** Linhas e lotes do retrato. */
+function todas(t) {
+  const achadas = [], anda = v => {
+    if (Array.isArray(v)) v.forEach(anda);
+    else if (v && typeof v === 'object') { if (v.id && v.title && ('detail' in v || 'phase' in v)) achadas.push(v); Object.values(v).forEach(anda); }
+  };
+  if (t) anda([t[lugar.tab], t.open]);
+  return achadas;
+}
+
+/** Botões que agem num toque e onde cada um está na tela. */
+const DEPRESSA = ['act', 'trash', 'closeTab', 'keep', 'confirm', 'run'];
+const postos = () => new Map([...document.querySelectorAll(DEPRESSA.map(f => `[data-faz=${f}]`).join())].map(e => [(e.closest('.detalhe') ? 'd' : 'l') + e.dataset.faz + JSON.parse(e.dataset.d).row, e.getBoundingClientRect()]).filter(([, r]) => r.height && r.bottom > 0 && r.top < innerHeight));
+
+let dedo = false, pendente = false, soltando = 0, mexeu = -1e9, falada = '';
+/** `pedida`: a própria pessoa mudou a tela, e sabe onde vai tocar. */
+function pinta(pedida = false) {
   // Com o dedo na tela nada se mexe: o toque cairia em outra linha.
   if (dedo) { pendente = true; return; }
   pendente = false;
-  const nova = linhas().map(l => l.id + (l.activity?.kind === 'question')).join();
-  if (ordem && nova !== ordem) mexeu = performance.now();
-  ordem = nova;
+  const antes = !pedida && postos();
   filhos(document.getElementById('app'), [segredo.get() ? painel() : entrada()]);
+  acompanha();
+  if (antes && [...postos()].some(([qual, r]) => !antes.has(qual) || Math.abs(antes.get(qual).top - r.top) > 8)) mexeu = performance.now();
+}
+/** A conversa desce até a última pergunta quando algo novo chega nela. */
+function acompanha() {
+  const turnos = lugar.tab === 'talk' && tela?.talk?.turns, ultimo = turnos && turnos.at(-1);
+  const agora = ultimo ? ultimo.id + ultimo.state : '';
+  if (ultimo && agora !== falada) document.querySelector('.turno:last-of-type')?.scrollIntoView({ block: 'start' });
+  falada = agora;
 }
 const solta = () => { clearTimeout(soltando); soltando = setTimeout(() => { dedo = false; if (pendente) pinta(); }, 60); };
 addEventListener('pointerdown', () => { clearTimeout(soltando); dedo = true; }, { passive: true });
 for (const fim of ['pointerup', 'pointercancel']) addEventListener(fim, solta, { passive: true });
-
-/* ---------- telas ---------- */
-const TITULO = { watch: 'Vale uma olhada', busy: 'Em uso' };
-const hora = d => d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-const linhas = () => tela?.sections?.flatMap(s => s.rows) || [];
-const partes = texto => { const i = texto.lastIndexOf(' '); return [texto.slice(0, i), texto.slice(i + 1)]; };
-
-function painel() {
-  if (!tela?.memory) return h('div', { class: 'centro', key: 'espera' }, h('div', { class: 'entrada' }, mudo ? parado() : [h('span', { class: 'gira' }), h('h1', null, 'Dando a primeira volta'), h('p', null, 'Lendo sessões, containers e apps do Mac.')]));
-  return h('main', { key: 'painel', class: (aberta ? 'com-detalhe' : '') + (trava() ? ' velho' : '') },
-    h('section', { class: 'painel lista', key: 'lista' }, mudo && parado(), alivio(), tela.sections.map(secao)),
-    h('div', { class: 'divisa', key: 'divisa', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': 'Divisa entre a lista e o detalhe' }),
-    h('section', { class: 'painel detalhe', key: 'detalhe', 'aria-label': 'Detalhe' }, detalhe()));
-}
-
-function parado() {
-  return h('div', { class: 'parado', key: 'parado', role: 'alert' }, desde ? `O Mac não responde desde ${hora(desde)}. O que aparece aqui é de antes.` : 'O Mac não responde. Ele pode estar dormindo, sem rede ou com o painel desligado na Ronda.');
-}
-
-function alivio() {
-  const m = tela.memory, solto = tela.sections.find(s => s.id === 'safe'), tem = !!solto.size;
-  const [n, un] = partes(tem ? solto.size : m.used), cor = { warning: 'ambar', critical: 'coral' }[m.level] || '';
-  return h('div', { class: 'alivio', key: 'alivio' },
-    h('div', { class: 'rotulo' }, tem ? 'Dá para soltar agora, sem perder nada' : 'Nada parado para soltar. Memória em uso'),
-    h('div', { class: 'numero n' }, n, h('small', null, un)),
-    h('div', { class: 'nivel', 'aria-hidden': 'true' },
-      h('i', { largura: `${Math.max(0, m.share - solto.share) * 100}%` }), h('i', { class: 'sai', largura: `${solto.share * 100}%` })),
-    h('div', { class: 'faixa' }, h('span', null, h('span', { class: cor }, m.text), ` · ${m.usage}`), tela.cpu && h('span', { class: 'n' }, `CPU ${tela.cpu}`)));
-}
-
-function secao(s) {
-  if (!s.rows.length) return null;
-  return [
-    TITULO[s.id] && h('div', { class: 'grupo', key: 'titulo-' + s.id }, h('h2', null, TITULO[s.id]), h('span', { class: 'n mudo' }, s.size || '')),
-    h('div', { class: 'cartao', key: 'cartao-' + s.id }, s.rows.map(linha)),
-  ];
-}
-
-const COR = { done: 'menta', failed: 'coral', question: 'ambar' };
-function estado(r) {
-  if (pedindo.has(r.id)) return { kind: 'running', text: 'Falando com o Mac' };
-  return r.activity;
-}
-
-function linha(r) {
-  const a = estado(r), dica = a ? (a.kind === 'question' ? 'Esperando sua resposta' : a.text) : r.detail;
-  return [
-    h('div', { class: 'linha' + (r.id === aberta ? ' aberta' : ''), key: r.id },
-      h('button', { class: 'abre', 'data-faz': 'abre', 'data-linha': r.id },
-        h('span', { class: 'ponto ' + (r.presence || '') }),
-        h('span', { class: 't' }, h('b', null, r.title), h('small', { class: (COR[a?.kind] || (r.isGrowing ? 'ambar' : '')) + (a && a.kind !== 'question' ? ' solto' : '') }, dica)),
-        !a && h('span', { class: 'v n' }, r.size)),
-      botao(r, a)),
-    a?.kind === 'question' && h('div', { class: 'caixa', key: r.id + '|pergunta' }, pergunta(r, a)),
-  ];
-}
-
-function botao(r, a) {
-  if (a?.kind === 'running') return h('span', { class: 'gira', key: 'gira', role: 'progressbar', 'aria-label': a.text });
-  if (a?.kind === 'question') return null;
-  if (a?.undo) return h('button', { class: 'b', key: 'volta', 'data-faz': 'undo', 'data-linha': r.id, 'data-registro': a.undo.id, disabled: trava() }, a.undo.title);
-  if (a) return h('button', { class: 'b oco', key: 'ok', 'data-faz': 'cancel', 'data-linha': r.id, disabled: trava() }, 'Ok');
-  return r.action && h('button', { class: 'b' + (r.action.isFull ? ' cheio' : ''), key: 'age', 'data-faz': 'act', 'data-linha': r.id, 'data-visto': r.action.isFull ? r.action.title : null, 'aria-label': `${r.action.title} ${r.title}`, disabled: trava() }, r.action.title);
-}
-
-function pergunta(r, a) {
-  return h('div', { class: 'pergunta', role: 'group' }, h('p', null, a.text), h('div', null,
-    h('button', { class: 'b oco', 'data-faz': 'cancel', 'data-linha': r.id, 'data-pergunta': a.question, disabled: trava() }, 'Cancelar'),
-    h('button', { class: 'b aviso', 'data-faz': 'confirm', 'data-linha': r.id, 'data-pergunta': a.question, disabled: trava() }, r.action?.title || 'Confirmar')));
-}
-
-function detalhe() {
-  const r = linhas().find(l => l.id === aberta);
-  if (!r) return null;
-  const a = estado(r), dentro = tela.open?.row.id === r.id ? tela.open : null;
-  return h('div', { class: 'det', key: r.id },
-    h('button', { class: 'b oco volta', 'data-faz': 'volta' }, h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, h('path', { d: 'M14.5 5.5 8 12l6.5 6.5' })), 'Voltar'),
-    h('header', null, h('div', null, h('h1', null, r.title), h('div', { class: 'sub' }, r.detail)), a?.kind === 'question' && h('span', { class: 'peso n' }, r.size)),
-    a?.kind === 'question' ? pergunta(r, a) : h('div', { class: 'age' }, a ? h('p', { class: COR[a.kind] || 'mudo', key: 'fala' }, a.text) : h('p', { class: 'peso n', key: 'peso' }, r.size), botao(r, a)),
-    dentro?.parts.length > 0 && h('div', { class: 'cartao' }, dentro.parts.map(p => h('div', { class: 'peca', key: p.id }, h('span', null, p.title, h('small', null, p.detail)), h('span', { class: 'n mudo' }, p.size)))),
-    dentro?.help && h('p', { class: 'ajuda' }, dentro.help));
-}
-
-function entrada() {
-  const marca = h('img', { src: 'icon-180.png', alt: '' });
-  if (!instalado && !noSafari) return h('div', { class: 'centro', key: 'instala' }, h('div', { class: 'entrada' }, marca,
-    h('h1', null, 'Ponha a Ronda na Tela de Início'),
-    h('p', null, 'O pareamento vale só para o app instalado, então instale antes.'),
-    h('ol', null, h('li', null, 'Toque em Compartilhar.'), h('li', null, 'Escolha Adicionar à Tela de Início.'), h('li', null, 'Abra a Ronda por lá e digite o código.')),
-    h('button', { class: 'b oco', 'data-faz': 'safari' }, 'Usar aqui no navegador')));
-  return h('form', { class: 'centro', key: 'parear', id: 'parear' }, h('div', { class: 'entrada' }, marca,
-    h('h1', null, 'Digite o código do Mac'),
-    h('p', null, 'Na Ronda, abra Ajustes e veja o código em Painel no iPhone. Ele vale por 2 minutos.'),
-    h('input', { id: 'codigo', autocomplete: 'off', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false', maxlength: '9', placeholder: 'ABCD-EFGH', 'aria-label': 'Código', 'aria-describedby': 'erro' }),
-    h('div', { class: 'erro', id: 'erro', role: 'alert' }, aviso),
-    h('button', { class: 'b cheio', type: 'submit', disabled: pedindo.has('parear') }, 'Parear')));
-}
 
 /* ---------- conversa com o Mac ---------- */
 let fluxo = null, tentativa = 0, religa = 0;
@@ -194,8 +97,8 @@ async function assiste() {
       resto = pedacos.pop();
       const novo = pedacos.filter(Boolean).pop();
       bem = true; tentativa = 0; desde = new Date();
-      if (novo) { tela = JSON.parse(novo); escolhe(); }
-      if (novo || mudo) { mudo = false; if (novo) antigo = false; pinta(); }
+      if (novo) recebe(JSON.parse(novo));
+      if (novo || mudo) { mudo = false; pinta(); }
     }
   } catch { /* cai na nova tentativa abaixo */ } finally { clearTimeout(vigia); }
   if (!vivo() || document.hidden) return;
@@ -205,51 +108,82 @@ async function assiste() {
   religa = setTimeout(assiste, bem ? 0 : Math.min(1000 * tentativa, 5000));
 }
 
+function recebe(novo) {
+  atualiza(novo.version);
+  if (tela?.isThinking && !novo.isThinking && lugar.tab !== 'talk') chegou = true;
+  guardadas[novo.place.tab] = novo;
+  // O Mac esquece onde o celular estava quando a tela some por um tempo.
+  if (!mesmoLugar(novo.place)) avisa();
+  if (novo.place.tab !== lugar.tab) { if (tela) Object.assign(tela, { isThinking: novo.isThinking, isScanning: novo.isScanning }); return; }
+  const mesmo = aberta() && novo.open?.id !== aberta() && tela?.open?.id === aberta();
+  tela = mesmo && !mesmoLugar(novo.place) ? { ...novo, open: tela.open } : novo;
+  // Os botões só voltam com o retrato do lugar certo.
+  if (mesmoLugar(novo.place)) chegando = antigo = false;
+  // O que estava aberto saiu da máquina.
+  if (aberta() && mesmoLugar(novo.place) && !novo.open && novo[novo.place.tab]) { lugar.open = lugar.open.slice(0, -1); foi(); }
+  escolhe();
+}
+
+const mesmoLugar = p => p.tab === lugar.tab && p.grouping === lugar.grouping && p.order === lugar.order && p.open.join('\n') === lugar.open.join('\n');
+
+/** A Ronda do Mac foi atualizada: a página se recarrega uma vez por versão. */
+function atualiza(versao) {
+  const minha = document.querySelector('meta[name=versao]')?.content;
+  if (!versao || versao === minha || rascunho || pedindo.size || sessionStorage.getItem(VERSAO) === versao) return;
+  sessionStorage.setItem(VERSAO, versao);
+  location.reload();
+}
+
 function esquece() {
   segredo.set(null);
-  tela = desde = aberta = null; mudo = false;
+  tela = desde = mostrador = null; guardadas = {}; pilhas = {}; lugar.open = []; lugar.tab = 'home';
+  mudo = antigo = chegando = tocada = novaConversa = chegou = false; rascunho = falada = '';
+  abertas.clear(); quero.clear(); pedindo.clear(); casa();
   aviso = 'Este iPhone não está mais pareado com o Mac.';
   pinta();
 }
 
-/** Com as duas partes à vista, o detalhe nunca fica vazio. */
-function escolhe() {
-  const todas = linhas();
-  if (aberta && !todas.some(l => l.id === aberta)) { aberta = null; tocada = false; if (history.state?.detalhe) history.back(); }
-  // Ao abrir o aparelho com uma pergunta à espera, é ela que aparece.
-  if (!aberta && cabeLado.matches && todas.length) abre((todas.find(l => l.activity?.kind === 'question') || todas[0]).id);
-  // O Mac esquece a linha aberta quando a tela some por um tempo.
-  else if (aberta && tela.open?.row.id !== aberta) manda('open', { row: aberta });
-}
-
-function abre(id) {
-  aberta = id;
-  manda('open', { row: id });
-}
-
 const espera = ms => new Promise(r => setTimeout(r, ms));
-async function manda(kind, dados) {
-  const pedido = JSON.stringify({ id: crypto.randomUUID(), kind, ...dados }), silencioso = kind === 'open';
-  if (!silencioso) { if (pedindo.has(dados.row)) return; pedindo.add(dados.row); pinta(); }
-  let texto = 'O Mac não respondeu. Confira a linha antes de tentar de novo.';
-  // Repete com o mesmo id: o Mac não faz duas vezes.
+/** Devolve o texto do que deu errado, ou vazio. Repete com o mesmo id, e o Mac não faz duas vezes. */
+async function pede(kind, dados) {
+  const pedido = JSON.stringify({ id: crypto.randomUUID(), kind, ...dados });
   for (let vez = 0; vez < 3; vez++) {
     if (vez) await espera(700 * vez);
     try {
       const r = await fetch('command', { method: 'POST', headers: { Authorization: 'Bearer ' + segredo.get(), 'Content-Type': 'application/json' }, body: pedido, signal: AbortSignal.timeout(8000) });
-      if (r.status === 401) { esquece(); texto = ''; break; }
+      if (r.status === 401) { esquece(); return ''; }
       if (!r.ok) continue;
       const fala = await r.json();
-      texto = fala.ok ? '' : fala.text;
-      break;
+      return fala.ok ? '' : fala.text;
     } catch { /* tenta de novo */ }
   }
-  if (silencioso) return;
+  return 'O Mac não respondeu. Confira antes de tentar de novo.';
+}
+
+/** Conta ao Mac onde o celular está, um aviso de cada vez e sempre com o lugar mais novo. */
+let avisando = false, denovo = false;
+async function avisa() {
+  denovo = true;
+  if (avisando) return;
+  avisando = true;
+  while (denovo && segredo.get() && !document.hidden) {
+    denovo = false;
+    if (await pede('open', { place: lugar })) { denovo = true; await espera(2000); }
+  }
+  avisando = false;
+}
+
+const NO_MAC = ['reveal', 'revealFolder', 'terminal', 'resume'];
+async function manda(kind, dados, marca = dados.row || kind) {
+  if (pedindo.has(marca)) return false;
+  pedindo.add(marca); pinta();
+  const texto = await pede(kind, dados);
   // O retrato com o resultado vem pelo fluxo, logo em seguida.
-  if (!texto) await espera(350);
-  pedindo.delete(dados.row);
-  if (texto) diz(texto);
+  if (!texto) await espera(450);
+  pedindo.delete(marca); quero.delete(marca);
+  if (texto || NO_MAC.includes(kind) || dados.noMac) diz(texto || 'Abrindo no Mac.');
   pinta();
+  return !texto;
 }
 
 let some = 0;
@@ -268,43 +202,164 @@ async function pareia(codigo) {
   } catch { aviso = 'O Mac não respondeu. Confira se o painel está ligado na Ronda.'; }
   pedindo.delete('parear'); pinta();
   if (segredo.get()) return assiste();
-  const campo = document.getElementById('codigo');
-  if (campo) { campo.value = ''; campo.focus(); }
+  const caixa = document.getElementById('codigo');
+  if (caixa) { caixa.value = ''; caixa.focus(); }
 }
 
+/* ---------- onde a pessoa está ---------- */
+/* O navegador guarda só a profundidade, nunca o que estava aberto: o gesto de voltar fecha o detalhe de cima. */
+const fundo = () => history.state?.fundo || 0;
+/** Com lista e detalhe à vista sempre há um escolhido, e ele não conta como passo. Em Disco e Conversa o detalhe pode faltar. */
+const fixo = () => cabeLado.matches && lugar.tab !== 'talk' && lugar.tab !== 'disk' ? 1 : 0;
+let recuando = 0;
+function casa() {
+  const quer = Math.max(0, lugar.open.length - fixo()), tem = fundo();
+  if (recuando || quer === tem) return;
+  if (quer < tem) { recuando = setTimeout(() => { recuando = 0; }, 600); history.go(quer - tem); } else for (let n = tem + 1; n <= quer; n++) history.pushState({ fundo: n }, '');
+}
+/** Depois de mudar o que está aberto. */
+function foi() { tocada = lugar.open.length > 0; casa(); avisa(); escolhe(); }
+
+function vaiPara(tab) {
+  if (tab === lugar.tab) { document.querySelector('.lista')?.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  pilhas[lugar.tab] = tocada ? lugar.open.slice(0, 1) : [];
+  lugar.tab = tab;
+  lugar.open = cabeLado.matches ? pilhas[tab] || [] : [];
+  novaConversa = false;
+  if (tab === 'talk') chegou = false;
+  // Enquanto o retrato novo não chega vale o último desta aba, com os botões travados.
+  const antes = guardadas[tab];
+  if (tela) { const { home, all, disk, talk, more, open, ...comum } = tela; tela = { ...comum, [tab]: antes?.[tab], open: antes?.open }; }
+  chegando = true;
+  foi(); pinta(true);
+}
+
+/** `dentro`: aberto a partir de outro detalhe, e Voltar leva a ele. */
+function abre(id, dentro = false) {
+  if (aberta() === id) return;
+  lugar.open = (dentro ? [...lugar.open, id] : [id]).slice(-6);
+  foi();
+}
+function volta() { lugar.open = lugar.open.slice(0, -1); foi(); pinta(true); }
+
+addEventListener('popstate', () => {
+  if (recuando) { clearTimeout(recuando); recuando = 0; return casa(); }
+  const cabem = fundo() + fixo();
+  if (lugar.open.length <= cabem) return casa();
+  lugar.open = lugar.open.slice(0, cabem);
+  foi(); pinta(true);
+});
+
+/** Com as duas partes à vista, o detalhe nunca fica vazio onde há o que mostrar. */
+function escolhe() {
+  if (!cabeLado.matches || aberta() || !tela?.[lugar.tab]) return;
+  // Ao abrir o aparelho com uma pergunta à espera, é ela que aparece.
+  const pergunta = todas(tela).find(l => l.activity?.kind === 'question' || l.phase === 'question');
+  const primeira = { home: () => todas(tela).find(l => 'detail' in l), all: () => tela.all.groups.filter(g => !g.title || ligada(g.id, g.hasPending)).flatMap(g => g.rows)[0], more: () => ({ id: 'regras' }) }[lugar.tab];
+  const alvo = pergunta || primeira?.();
+  if (!alvo) return;
+  lugar.open = [alvo.id]; tocada = false;
+  casa(); avisa();
+}
+
+cabeLado.addEventListener('change', () => {
+  // Abrir ou fechar o aparelho no meio do uso mantém o que a pessoa escolheu.
+  if (!cabeLado.matches && !tocada) lugar.open = [];
+  casa(); avisa(); escolhe(); pinta();
+});
+
 /* ---------- toques ---------- */
+const faco = {
+  safari: () => { noSafari = true; },
+  aba: d => vaiPara(d.id),
+  volta,
+  liga: d => { abertas.set(d.chave, d.para); },
+  mostrador: d => { mostrador = mostrador === d.id ? null : d.id; },
+  nova: () => { novaConversa = true; document.querySelector('.lista')?.scrollTo(0, 0); },
+  fica: () => { novaConversa = false; },
+  abre: (d, alvo) => mostra(d.id, alvo),
+  rever: (d, alvo) => {
+    mostra(d.id, alvo);
+    if (!trava() && todas(tela).find(l => l.id === d.id)?.phase === 'ready') manda('start', { row: d.id });
+  },
+  // Terminada a conferência, o celular volta para de onde veio.
+  deixa: d => { manda('cancel', d); if (!cabeLado.matches || lugar.open.length > 1) volta(); },
+  reset: d => { novaConversa = false; manda('reset', d); },
+  ask: d => pergunta_(d.text),
+  step: d => { const marca = d.row + '|' + d.step; quero.set(marca, d.on); manda('step', d, marca); },
+  rule: d => { quero.set(d.row, d.hours ?? d.on); manda('rule', d); },
+};
+function mostra(id, alvo) {
+  abre(id, !!alvo.closest('.detalhe'));
+  dedo = false; pinta(true);
+  document.querySelector('.detalhe')?.scrollTo(0, 0);
+}
+async function pergunta_(text) {
+  const guarda = rascunho;
+  rascunho = '';
+  if (!await manda('ask', { text }) && !rascunho) { rascunho = guarda; pinta(); }
+}
+
 document.addEventListener('click', e => {
   const alvo = e.target.closest('[data-faz]');
   if (!alvo || alvo.disabled) return;
-  const { faz, linha: row, pergunta: question, registro: entry, visto: seen } = alvo.dataset;
-  if (faz === 'safari') { noSafari = true; pinta(); }
-  else if (faz === 'volta') history.back();
-  else if (faz === 'abre') {
-    if (!cabeLado.matches && !history.state?.detalhe) history.pushState({ detalhe: true }, '');
-    tocada = true; abre(row); dedo = false; pinta();
-    document.querySelector('.detalhe')?.scrollTo(0, 0);
-  } else {
-    // A lista se moveu debaixo do dedo: o toque podia ser para outra linha.
-    if (faz === 'act' && performance.now() - mexeu < 400) return diz('A lista acabou de mudar. Toque de novo.');
-    if (faz === 'act' && cabeLado.matches) { tocada = true; if (aberta !== row) abre(row); }
-    manda(faz, { row, question, entry, seen });
+  const { faz } = alvo.dataset, dados = JSON.parse(alvo.dataset.d || '{}');
+  if (faco[faz]) { dedo = false; faco[faz](dados, alvo); pinta(true); return; }
+  // A lista se moveu debaixo do dedo: o toque podia ser para outra linha.
+  if (DEPRESSA.includes(faz)) {
+    if (performance.now() - mexeu < 400) return diz('A lista acabou de mudar. Toque de novo.');
+    if (faz === 'act' && cabeLado.matches && alvo.closest('.lista') && lugar.tab !== 'talk' && lugar.tab !== 'disk') abre(dados.row);
+  }
+  manda(faz, dados);
+});
+
+document.addEventListener('change', e => {
+  const { muda: chave, conta } = e.target.dataset;
+  if (chave) {
+    lugar[chave] = e.target.value;
+    localStorage.setItem(ARRANJO, JSON.stringify({ grouping: lugar.grouping, order: lugar.order }));
+    chegando = true;
+    avisa(); dedo = false; pinta(true);
+  } else if (conta) {
+    const base = JSON.parse(conta), marca = base.row + '|conta';
+    quero.set(marca, e.target.value);
+    dedo = false;
+    manda('account', { ...base, account: e.target.value }, marca);
   }
 });
 
-/* Aberto em pé, a divisa vai para onde a pessoa arrastar e fica lá nas próximas vezes. */
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  if (e.target.id === 'perguntar') { if (rascunho.trim() && !trava() && !tela?.talk?.isThinking) pergunta_(rascunho.trim()); return; }
+  const codigo = document.getElementById('codigo').value;
+  if (codigo.replace(/[^a-z0-9]/gi, '').length === 8) pareia(codigo); else { aviso = 'O código tem 8 caracteres.'; pinta(); }
+});
+document.addEventListener('keydown', e => {
+  if (e.target.id !== 'pergunta' || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  e.target.form.requestSubmit();
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'pergunta') { rascunho = e.target.value; return; }
+  if (e.target.id !== 'codigo') return;
+  const limpo = e.target.value.replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 8);
+  e.target.value = limpo.length > 4 ? limpo.slice(0, 4) + '-' + limpo.slice(4) : limpo;
+});
+
+/* Com o aparelho aberto em pé, a divisa vai para onde a pessoa arrastar e fica lá nas próximas vezes. */
 const DIVISA = 'ronda-divisa';
-const corta = parte => document.documentElement.style.setProperty('--corte', parte * 100 + '%');
-if (+localStorage.getItem(DIVISA)) corta(+localStorage.getItem(DIVISA));
+const reparte = parte => document.documentElement.style.setProperty('--corte', parte * 100 + 'vh');
+if (+localStorage.getItem(DIVISA)) reparte(+localStorage.getItem(DIVISA));
 document.addEventListener('pointerdown', e => {
   const divisa = e.target.closest('.divisa');
   if (!divisa || !e.isPrimary) return;
-  const inteiro = divisa.parentElement, folga = e.clientY - divisa.offsetTop;
+  const folga = e.clientY - divisa.offsetTop;
   let parte = null;
   const arrasta = m => {
-    parte = (m.clientY - folga) / inteiro.offsetHeight;
+    parte = (m.clientY - folga) / innerHeight;
     // Perto da dobra ela encaixa no meio.
     if (Math.abs(parte - .5) < .015) parte = .5;
-    corta(parte);
+    reparte(parte);
   };
   divisa.setPointerCapture(e.pointerId);
   divisa.classList.add('pega');
@@ -315,31 +370,21 @@ document.addEventListener('pointerdown', e => {
     // Fechar ou girar o aparelho no meio do arrasto esconde a divisa: não há posição para guardar.
     if (parte === null || !divisa.offsetParent) return;
     // Guarda onde ela parou de fato, já dentro dos limites.
-    if (parte !== .5) parte = divisa.offsetTop / inteiro.offsetHeight;
-    corta(parte);
+    if (parte !== .5) parte = divisa.offsetTop / innerHeight;
+    reparte(parte);
     localStorage.setItem(DIVISA, parte);
   }, { once: true });
 });
-addEventListener('popstate', () => { if (!cabeLado.matches) { aberta = null; tocada = false; pinta(); } });
-cabeLado.addEventListener('change', () => {
-  // Abrir ou fechar o aparelho no meio do uso mantém a linha que a pessoa escolheu.
-  if (tela) { 
-    if (cabeLado.matches) escolhe();
-    else if (aberta && !history.state?.detalhe) { if (tocada) history.pushState({ detalhe: true }, ''); else aberta = null; }
-  }
-  pinta();
+
+/* O teclado do iPhone cobre a página em vez de encolhê-la. */
+visualViewport?.addEventListener('resize', () => {
+  const coberto = innerHeight - visualViewport.height > 120;
+  document.documentElement.classList.toggle('teclado', coberto);
+  document.documentElement.style.setProperty('--alto', visualViewport.height + 'px');
+  if (coberto) scrollTo(0, 0);
 });
-document.addEventListener('submit', e => {
-  e.preventDefault();
-  const codigo = document.getElementById('codigo').value;
-  if (codigo.replace(/[^a-z0-9]/gi, '').length === 8) pareia(codigo); else { aviso = 'O código tem 8 caracteres.'; pinta(); }
-});
-document.addEventListener('input', e => {
-  if (e.target.id !== 'codigo') return;
-  const limpo = e.target.value.replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 8);
-  e.target.value = limpo.length > 4 ? limpo.slice(0, 4) + '-' + limpo.slice(4) : limpo;
-});
-document.addEventListener('visibilitychange', () => { 
+
+document.addEventListener('visibilitychange', () => {
   dedo = false;
   if (document.hidden) { clearTimeout(religa); fluxo?.abort(); fluxo = null; return; }
   antigo = !!desde && Date.now() - desde > 15000;
@@ -347,7 +392,7 @@ document.addEventListener('visibilitychange', () => {
 });
 addEventListener('online', assiste);
 
-if (history.state?.detalhe) history.replaceState(null, '');
+history.replaceState({ fundo: 0 }, '');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 pinta();
 assiste();

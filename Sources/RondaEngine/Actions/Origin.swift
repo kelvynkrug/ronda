@@ -1,12 +1,18 @@
 import Foundation
 
 /// De onde veio o pedido.
-public enum Origin: Sendable { case mac, phone }
+public enum Origin: Sendable, CaseIterable { case mac, phone }
 
 /// Pelo celular, encerrar o Tailscale ou a própria Ronda cortaria o acesso, sem ninguém no Mac para abri-los de novo.
 extension Actions {
     func refuseCuttingAccess(_ target: ActionTarget) throws {
         guard origin == .phone else { return }
+        switch target {
+        case .worktree(let worktree), .folder(let worktree):
+            // Rodando de dentro dela, como em desenvolvimento.
+            if [Bundle.main.bundlePath, Bundle.main.executablePath].compactMap(\.self).contains(where: { PathMatch.contains(worktree.path, $0) }) { throw ActionError("a Ronda está rodando de dentro desta pasta. Só dá para apagar no Mac") }
+        default: break
+        }
         let roots: [Int32] = switch target {
         case .app(let app), .restartDocker(let app): [app.pid]
         case .background(let item): item.roots.map(\.pid)

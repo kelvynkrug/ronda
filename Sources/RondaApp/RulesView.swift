@@ -24,20 +24,18 @@ struct RulesView: View {
         VStack(alignment: .leading, spacing: 0) {
             PanelCard(panel: panel)
             Text("Regras de limpeza").font(Theme.rounded(13)).padding(EdgeInsets(top: 18, leading: 10, bottom: 2, trailing: 10)).accessibilityAddTraits(.isHeader)
-            note("Dizem quando algo entra em “Dá para liberar”. Nada sai sem o seu clique.").padding(.bottom, 10)
+            note(CleaningRules.note).padding(.bottom, 10)
             VStack(spacing: 6) {
-                LimitCard(icon: "terminal", title: "Sessões", detail: "Contando da última atividade.", hours: monitor.rules.sessionHours) { monitor.change(.sessions(hours: $0)) }
+                LimitCard(icon: "terminal", title: "Sessões", detail: CleaningRules.sessionNote, hours: monitor.rules.sessionHours) { monitor.change(.sessions(hours: $0)) }
                 LimitCard(
                     icon: "shippingbox", title: "Stacks do Docker",
-                    detail: monitor.rules.stackHours < CleaningRules.usual
-                        ? "Só entra se a rede dela ficou parada o prazo inteiro com a Ronda olhando. Sem isso, vale 1 dia."
-                        : "Contando do tempo no ar, sem sessão ativa no projeto.",
+                    detail: monitor.rules.stackNote,
                     hours: monitor.rules.stackHours
                 ) { monitor.change(.stacks(hours: $0)) }
             }
             FoldersSection(monitor: monitor)
             Text("Projetos").font(Theme.rounded(13)).padding(EdgeInsets(top: 18, leading: 10, bottom: 2, trailing: 10)).accessibilityAddTraits(.isHeader)
-            note("Desligado, ele nunca é sugerido. Os botões de cada linha continuam.").padding(.bottom, 8)
+            note(CleaningRules.projectsNote).padding(.bottom, 8)
             VStack(spacing: 0) {
                 ForEach(monitor.ruleProjects, id: \.id) { project in
                     ProjectToggle(name: project.name, isOn: monitor.rules.spared[project.id] == nil) { monitor.change(.project(id: project.id, name: project.name, isSpared: !$0)) }
@@ -83,7 +81,7 @@ private struct FoldersSection: View {
             RowIcon(name: "folder")
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: folder.name).font(.system(size: 13, weight: .medium)).foregroundStyle(isRemoved ? Theme.mudo : Theme.texto).lineLimit(1).truncationMode(.middle)
-                Text(detail(folder.state)).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
+                Text(folder.state.text).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
             }
             Spacer(minLength: 4)
             if isRemoved {
@@ -95,17 +93,6 @@ private struct FoldersSection: View {
         }
         .padding(.horizontal, 6).frame(height: 44)
         .accessibilityElement(children: .contain)
-    }
-
-    private func detail(_ state: ProjectFolder.State) -> String {
-        switch state {
-        case .searching: "Procurando…"
-        case .found(0): "Nenhum repositório até 3 pastas abaixo"
-        case .found(let count): Format.count(count, "repositório", "repositórios")
-        case .missing: "Não está neste Mac agora"
-        case .locked: "Sem permissão para ler"
-        case .removed: "Fora da Ronda"
-        }
     }
 }
 
@@ -198,26 +185,26 @@ private struct ProjectToggle: View {
 struct RuleCard: View {
     let monitor: RondaMonitor
     let change: RuleChange
-    /// Como estava antes do clique, para desfazer.
-    @State private var before: CleaningRules?
+    /// O que a devolve ao que valia antes do clique.
+    @State private var before: RuleChange?
 
     var body: some View {
-        let isApplied = change.applied(to: monitor.rules) == monitor.rules
+        let isApplied = change.isApplied(in: monitor.rules)
         HStack(spacing: 10) {
             RowIcon(name: isApplied ? "checkmark" : "slider.horizontal.3", color: isApplied ? Theme.menta : Theme.mudo)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: change.title).font(.system(size: 13, weight: .semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Text(isApplied ? "Em vigor" : change.current(in: monitor.rules)).font(.system(size: 11.5)).foregroundStyle(isApplied ? Theme.menta : Theme.mudo)
+                Text(change.status(in: monitor.rules)).font(.system(size: 11.5)).foregroundStyle(isApplied ? Theme.menta : Theme.mudo)
             }
             Spacer(minLength: 4)
             if !isApplied {
                 Button("Aplicar") {
-                    before = monitor.rules
+                    before = change.inverse(in: monitor.rules)
                     monitor.change(change)
                 }
                 .buttonStyle(ActionButtonStyle(kind: .filled)).hint("Muda só o que é sugerido. Nada é encerrado sozinho.")
             } else if let before {
-                Button("Desfazer") { monitor.use(before) }.buttonStyle(ActionButtonStyle(kind: .outline))
+                Button("Desfazer") { monitor.change(before) }.buttonStyle(ActionButtonStyle(kind: .outline))
             }
         }
         .padding(10)

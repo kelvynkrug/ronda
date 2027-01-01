@@ -10,7 +10,7 @@ struct ActionRow: View {
     let share: Double?
 
     var body: some View {
-        if let activity = monitor.activities[row.id] {
+        if let activity = monitor.activity(row.id) {
             ActivityRow(
                 activity: activity, icon: row.kind.icon, title: row.title, confirmTitle: monitor.confirmTitle(row.id) ?? row.action?.title ?? "Seguir",
                 confirm: { monitor.confirm(row.id) }, dismiss: { monitor.dismiss(row.id) }, undo: { monitor.undo($0, on: row.id) }
@@ -68,7 +68,7 @@ struct RowParts: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let story = monitor.stories[row.id] { StoryView(story: story) { monitor.revealFolder(of: row) } }
+            if let story = monitor.stories[row.id] { StoryView(story: story) { monitor.revealFolder(of: row.id) } }
             if let tabs = monitor.tabs[row.id] { TabsView(monitor: monitor, id: row.id, tabs: tabs) }
             if !row.parts.isEmpty, monitor.stories[row.id] != nil || monitor.tabs[row.id] != nil { PartsTitle(text: "Processos") }
             // Esconder um item só gastaria a mesma linha.

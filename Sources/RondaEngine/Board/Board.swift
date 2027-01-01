@@ -455,7 +455,16 @@ public struct Board: Sendable, Equatable {
     }
 
     /// Lote que está na tela, oferecido ou em andamento.
-    func batch(_ id: String) -> Batch? { ([sweep].compactMap(\.self) + cards + groups.flatMap(\.tasks)).first { $0.id == id } }
+    public func batch(_ id: String) -> Batch? { ([sweep].compactMap(\.self) + cards + groups.flatMap { $0.tasks + [$0.closing].compactMap(\.self) }).first { $0.id == id } }
+
+    /// A linha onde quer que ela esteja na tela, inclusive dentro de outra.
+    public func row(_ id: String) -> Row? {
+        func find(_ rows: [Row]) -> Row? {
+            for row in rows { if row.id == id { return row } else if let inner = find(row.parts) { return inner } }
+            return nil
+        }
+        return find(groups.flatMap { $0.rows + $0.quiet }) ?? find(forgotten + repeated + ports + orphans + kept)
+    }
 
     /// O pid muda a cada vez que o processo sobe, então a escolha vale pelo nome, pela pasta e pelo comando.
     static func keepKey(_ orphan: Orphan) -> String { "\(orphan.name)|\(orphan.cwd ?? "")|\(orphan.fingerprint)" }

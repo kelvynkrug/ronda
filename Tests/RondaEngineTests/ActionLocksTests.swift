@@ -49,6 +49,21 @@ private let running = RondaMonitor.Activity.running("Conferindo")
         #expect(!locks(batch: batch).isBusy(stack))
     }
 
+    /// Uma tela com a folha aberta e a outra na lista mexem na mesma pasta.
+    @Test func sheetAndRowOfAWorktreeWaitForEachOther() throws {
+        let row = "worktree|/w", sheet = Review.prefix + "/w"
+        #expect(locks(sheet).isBusy(row) && locks(row).isBusy(sheet))
+        #expect(!locks(sheet).isBusy("worktree|/outra") && !locks(row).isBusy(Review.prefix + "/outra"))
+        // Descartar e levar para a main não dependem do Docker. Apagar a pasta confere isso à parte.
+        #expect(!locks(Board.dockerId).isBusy(sheet) && locks(Board.dockerId).isBusy(row))
+        let worktree = Worktree(path: "/w", repository: "/p", branch: "b", head: "abc", state: .dead, looseFiles: 0, ignoredFiles: [], processesInside: 0, diskBytes: 1)
+        let parts = ActionLocksTests().project
+        var batch = try #require(Project(name: "p", path: "/p", sessions: [], stacks: parts.stacks, worktrees: [worktree]).closing(at: now))
+        #expect(batch.covered.contains(row))
+        batch.phase = .running
+        #expect(locks(batch: batch).isBusy(sheet))
+    }
+
     @Test(arguments: [Board.dockerId, Board.dockerMemoryId]) func stackAndDockerRestartWaitForEachOther(docker: String) throws {
         #expect(locks(docker).clashesWithDocker(stack) && locks(docker).clashesWithDocker(container))
         #expect(locks(stack).clashesWithDocker(docker) && locks(container).clashesWithDocker(docker))

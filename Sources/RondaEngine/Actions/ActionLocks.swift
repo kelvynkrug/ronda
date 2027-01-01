@@ -8,6 +8,12 @@ struct ActionLocks {
     let batches: [String: Batch]
     let snapshot: Snapshot?
 
+    /// A folha e a linha da worktree são a mesma pasta, e cada uma pode estar aberta numa tela.
+    private func twin(_ id: String) -> String? {
+        if id.hasPrefix(Review.prefix) { return "worktree|" + id.dropFirst(Review.prefix.count) }
+        return id.hasPrefix("worktree|") ? Review.prefix + id.dropFirst("worktree|".count) : nil
+    }
+
     /// O item já está numa ação própria ou num lote em andamento.
     func isBusy(_ id: String) -> Bool { activities[id]?.isBusy == true || isInRunningBatch(id) || clashesWithDocker(id) || clashesWithOwner(id) }
 
@@ -15,6 +21,7 @@ struct ActionLocks {
     func clashesWithOwner(_ id: String) -> Bool {
         func isMoving(_ other: String) -> Bool { activities[other]?.isBusy == true || isInRunningBatch(other) || reached.contains { $0.key != id && $0.value.contains(other) } }
         if reached.contains(where: { $0.key != id && $0.value.contains(id) }) { return true }
+        if let twin = twin(id) { return isMoving(twin) }
         if let snapshot, let command = snapshot.repeatedCommands.first(where: { Board.rowId($0) == id }) {
             return snapshot.copies(of: command).contains { isMoving($0.item.id) || isMoving($0.item.owner) }
         }

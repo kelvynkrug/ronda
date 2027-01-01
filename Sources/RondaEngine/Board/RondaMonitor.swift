@@ -22,9 +22,11 @@ public final class RondaMonitor {
     @ObservationIgnored var readPast: @Sendable (String) -> PastConversation? = { PastConversation.latest(in: $0) }
     /// Pastas de configuração das contas do Claude.
     @ObservationIgnored var accountFolders: @MainActor () -> [String] = { SessionCollector.defaultConfigDirs() }
-    /// Worktree aberta na folha.
-    public private(set) var review: Review?
-    @ObservationIgnored private var reading: Task<Void, Never>?
+    /// Worktree aberta na folha de cada tela.
+    private var reviews: [Origin: Review] = [:]
+    public var review: Review? { review(on: .mac) }
+    public func review(on viewer: Origin) -> Review? { reviews[viewer] }
+    @ObservationIgnored private var reading: [Origin: Task<Void, Never>] = [:]
     /// Registro da última ação concluída em cada linha. Fica depois que o retorno sai da tela.
     private var settled: [String: HistoryEntry.ID] = [:]
     /// Como terminou cada lote, para quem o pediu fora da lista.
@@ -38,12 +40,16 @@ public final class RondaMonitor {
     public private(set) var arrangement: Arrangement
 
     @ObservationIgnored private let openRows = OpenRows()
+    @ObservationIgnored private let phoneRows = OpenRows()
+    private func rows(on viewer: Origin) -> OpenRows { viewer == .mac ? openRows : phoneRows }
     var readConversation: @Sendable (AgentSession) -> SessionStory? {
         get { openRows.readConversation }
-        set { openRows.readConversation = newValue }
+        set { (openRows.readConversation, phoneRows.readConversation) = (newValue, newValue) }
     }
-    public var stories: [String: Story] { openRows.stories }
-    public var tabs: [String: Tabs] { openRows.tabs }
+    public var stories: [String: Story] { stories(on: .mac) }
+    public var tabs: [String: Tabs] { tabs(on: .mac) }
+    public func stories(on viewer: Origin) -> [String: Story] { rows(on: viewer).stories }
+    public func tabs(on viewer: Origin) -> [String: Tabs] { rows(on: viewer).tabs }
 
     public struct Reading: Sendable, Equatable { public var at: Date; public var percent: Double }
 
@@ -66,7 +72,7 @@ public final class RondaMonitor {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var actions: Actions
     /// O item e a pergunta que estão na tela. A confirmação vale para eles, e não para o que o item virou depois.
-    @ObservationIgnored private var questions: [String: Question] = [:]
+    private var questions: [String: Question] = [:]
 
     private struct Question {
         var target: ActionTarget
@@ -79,7 +85,7 @@ public final class RondaMonitor {
     /// Linhas mexidas por outra: as cópias de um MCP e quem está numa porta. No meio da ação elas já podem ter saído da lista.
     @ObservationIgnored private var reached: [String: Set<String>] = [:]
     /// Lotes em confirmação, em andamento ou recém-terminados. A tela os recebe pelo quadro.
-    @ObservationIgnored private var batches: [String: Batch] = [:]
+    private var batches: [String: Batch] = [:]
     @ObservationIgnored private var dismissals: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var scan: WorktreeScan?
     @ObservationIgnored private let docker: DockerTracker
@@ -123,10 +129,8 @@ public final class RondaMonitor {
     private static let rulesKey = "regras"
     public private(set) var rules: CleaningRules
 
-    public func change(_ change: RuleChange) { use(change.applied(to: rules)) }
-
-    /// Também desfaz uma mudança, devolvendo as regras de antes.
-    public func use(_ rules: CleaningRules) {
+    public func change(_ change: RuleChange) {
+        let rules = change.applied(to: rules)
         let hadShortLimit = self.rules.stackHours < CleaningRules.usual
         self.rules = rules
         if let data = try? JSONEncoder().encode(rules) { defaults.set(data, forKey: Self.rulesKey) }
@@ -207,23 +211,28 @@ public final class RondaMonitor {
         guard open != viewers.contains(viewer) else { return }
         let wasOpen = isOpen
         if open { viewers.insert(viewer) } else { viewers.remove(viewer) }
-        // Linhas abertas e lotes só existem no popover.
-        if !open, viewer == .mac { openRows.closeAll() }
-        // Cada tela leva as próprias perguntas ao sair.
-        if !open { (questions.filter { $0.value.origin == viewer }.map(\.key) + (viewer == .mac ? batches.values.filter { $0.phase == .confirming }.map(\.id) : [])).forEach(dismiss) }
+        // Cada tela leva o que é dela ao sair. A folha do Mac continua lá para quando ele voltar.
+        if !open {
+            rows(on: viewer).closeAll()
+            if viewer == .phone { closeReview(on: .phone) }
+            (questions.filter { $0.value.origin == viewer }.map(\.key) + batches.values.filter { $0.phase == .confirming && $0.owner == viewer }.map(\.id)).forEach(dismiss)
+        }
         // Ao abrir, a ordem volta a ser por peso; depois disso as linhas ficam no lugar.
-        if open, viewer == .mac || !wasOpen { redraw(keepingOrder: !(activities.isEmpty && batches.isEmpty)) }
+        if open, viewer == .mac || !wasOpen { redraw(keepingOrder: !isHolding(on: .mac)) }
         if isOpen != wasOpen { run(open: isOpen) }
     }
 
-    public func refresh() {
+    @discardableResult public func refresh(from origin: Origin = .mac) -> Task<Void, Never> {
         Task {
             await scanWorktrees()
             await sample()
-            // Pedido do usuário: a lista volta a ficar na ordem do que pesa agora.
-            redraw(keepingOrder: !(activities.isEmpty && batches.isEmpty))
+            // Pedido do usuário: a lista volta a ficar na ordem do que pesa agora, só na tela em que ele pediu.
+            if origin == .mac { redraw(keepingOrder: !isHolding(on: .mac)) }
         }
     }
+
+    /// Há pergunta, andamento ou retorno em alguma linha desta tela, e mudar a ordem a tiraria de debaixo do dedo.
+    public func isHolding(on viewer: Origin) -> Bool { !(activities(on: viewer).isEmpty && batches(on: viewer).isEmpty) }
 
     public func setKept(_ row: Board.Row, _ keep: Bool) {
         var keys = kept
@@ -285,8 +294,18 @@ public final class RondaMonitor {
 
     private func redraw(keepingOrder: Bool = true) {
         guard let snapshot else { return }
-        board = Board(snapshot, arrangement: arrangement, keeping: kept, holding: Set(activities.keys), batches: batches, open: openRows.ids, previous: keepingOrder ? board : nil)
+        board = Board(snapshot, arrangement: arrangement, keeping: kept, holding: Set(activities(on: .mac).keys), batches: batches(on: .mac), open: openRows.ids, previous: keepingOrder ? board : nil)
     }
+
+    /// A conferência aberta em outra tela aparece nesta como lote ainda oferecido.
+    private func batches(on viewer: Origin) -> [String: Batch] { batches.filter { $0.value.phase != .confirming || $0.value.owner == viewer } }
+
+    /// O que a linha mostra nesta tela. A pergunta é só de quem a abriu, e a outra continua vendo o botão.
+    public func activity(_ id: String, on viewer: Origin = .mac) -> Activity? {
+        guard let activity = activities[id] else { return nil }
+        return activity.isQuestion && questions[id]?.origin != viewer ? nil : activity
+    }
+    private func activities(on viewer: Origin) -> [String: Activity] { activities.filter { activity($0.key, on: viewer) != nil } }
 
     // MARK: ações
 
@@ -300,7 +319,7 @@ public final class RondaMonitor {
         case .explain(let text): return finish(.note(text), on: id, after: 60)
         case .reveal(let path): return reveal(path) ? () : finish(.failed("a pasta não existe mais"), on: id)
         case .launch(let path): return launch(path) ? () : finish(.failed("não foi possível abrir"), on: id)
-        case .review: return review(id)
+        case .review: return review(id, on: origin)
         case .open: return
         case .end: break
         }
@@ -313,22 +332,23 @@ public final class RondaMonitor {
     }
 
     /// A lixeira ao lado do botão da worktree. Sempre pergunta, ou diz por que não dá.
-    public func trashFolder(on id: String) {
+    public func trashFolder(on id: String, from origin: Origin = .mac) {
         guard activities[id]?.isBusy != true else { return }
         guard let worktree = worktree(id), let removal = row(id)?.removal else { return finish(.failed("ela mudou, confira de novo"), on: id) }
         if case .explain(let text) = removal.effect { return finish(.note(text), on: id, after: 60) }
-        ask(worktree.folderQuestion, .folder(worktree), on: id)
+        ask(worktree.folderQuestion, .folder(worktree), from: origin, on: id)
     }
 
     public func confirm(_ id: String) {
-        guard let question = questions.removeValue(forKey: id) else { return dismiss(id) }
-        perform(question.target, accepted: question.accepted, idleFor: question.idleFor, on: id)
+        guard let question = questions[id] else { return dismiss(id) }
+        // O clique já vinha a caminho quando o celular perguntou outra coisa aqui.
+        guard question.origin == .mac else { return }
+        perform(question.target, accepted: question.accepted, idleFor: question.idleFor, from: .mac, on: id)
     }
 
     /// Do celular só vale a pergunta que ele abriu e ainda mostra. `false` quando ela já é outra, ou nenhuma.
     public func confirm(_ id: String, number: UUID) -> Bool {
         guard let question = questions[id], question.origin == .phone, question.number == number else { return false }
-        questions[id] = nil
         perform(question.target, accepted: question.accepted, idleFor: question.idleFor, from: .phone, on: id)
         return true
     }
@@ -340,25 +360,43 @@ public final class RondaMonitor {
     public func phoneBoard(after previous: PhoneBoard? = nil) -> PhoneBoard? {
         // O quadro muda junto com o retrato, e é ele que avisa a tela.
         guard board != nil, let snapshot else { return nil }
-        return PhoneBoard(snapshot, activities: activities, previous: previous)
+        return PhoneBoard(snapshot, activities: activities(on: .phone), previous: previous)
     }
 
-    /// Do que a linha é feita, sem abri-la no popover.
-    public func parts(of id: String) -> [Board.Row] {
-        guard board != nil, let snapshot, let row = Board.catalog(snapshot).first(where: { $0.row.id == id })?.row else { return [] }
-        return Board.opened(row, snapshot, [id]).parts
+    /// A lista inteira, arrumada do jeito do celular e com as linhas que ele abriu.
+    public func phoneList(_ arrangement: Arrangement, after previous: Board? = nil) -> Board? {
+        guard board != nil, let snapshot else { return nil }
+        return Board(snapshot, arrangement: arrangement, keeping: kept, holding: Set(activities(on: .phone).keys), batches: batches(on: .phone), open: phoneRows.ids, previous: previous)
+    }
+
+    /// O que o celular tem aberto, de fora para dentro. Repetir o mesmo pedido não refaz nada.
+    public func openOnPhone(_ ids: [String]) {
+        phoneRows.open(Set(ids))
+        followOpened()
+        guard let id = ids.last(where: { worktree($0) != nil || $0 == reviews[.phone]?.row }) else { return closeReview(on: .phone) }
+        guard reviews[.phone]?.row != id else { return }
+        closeReview(on: .phone)
+        review(id, on: .phone)
+    }
+
+    /// Fechar o Tailscale pelo celular cortaria o acesso, então lá o botão explica.
+    public func onPhone(_ row: Board.Row) -> Board.Row {
+        guard let refusal = snapshot?.target(of: row)?.remoteRefusal else { return row }
+        var row = row
+        row.action = Board.Action(title: "Ver", effect: .explain(refusal), help: "")
+        return row
     }
 
     /// O item como está agora, onde quer que ele apareça na lista. `nil` quando já não existe.
-    public func row(_ id: String) -> Board.Row? {
+    public func row(_ id: String, on viewer: Origin = .mac) -> Board.Row? {
         // O quadro muda junto com o retrato, e é ele que avisa a tela.
         guard board != nil, let snapshot else { return nil }
         if let item = disk.item(id) { return diskRow(item) }
         if let row = Board.inner(id, snapshot) { return row }
         if let row = (board.map { $0.repeated + $0.ports } ?? []).first(where: { $0.id == id }) { return row }
-        guard var row = Board.catalog(snapshot).first(where: { $0.row.id == id }).map({ Board.opened($0.row, snapshot, openRows.ids) }) else { return nil }
+        guard var row = Board.catalog(snapshot).first(where: { $0.row.id == id }).map({ Board.opened($0.row, snapshot, rows(on: viewer).ids) }) else { return nil }
         // Os itens de dentro vêm da lista, que os mantém no lugar e segura o que tem retorno na tela.
-        if let shown = board?.groups.lazy.flatMap({ $0.rows + $0.quiet }).first(where: { $0.id == id }) { row.parts = shown.parts }
+        if viewer == .mac, let shown = board?.groups.lazy.flatMap({ $0.rows + $0.quiet }).first(where: { $0.id == id }) { row.parts = shown.parts }
         return row
     }
 
@@ -390,7 +428,7 @@ public final class RondaMonitor {
 
     /// Clique na linha: abre ou fecha o que há dentro. A worktree abre a folha dela.
     public func toggle(_ row: Board.Row) {
-        if row.kind == .worktree { return review(row.id) }
+        if row.kind == .worktree { return review(row.id, on: .mac) }
         guard row.opens else { return }
         if Self.isLasting(row) { return setExpanded(row.id, !isOpen(row)) }
         openRows.toggle(row.id)
@@ -400,12 +438,12 @@ public final class RondaMonitor {
 
     private func followOpened() {
         guard let snapshot else { return }
-        openRows.follow(snapshot, actions.tabs) { self.activities[$0] != nil }
+        for viewer in Origin.allCases { rows(on: viewer).follow(snapshot, actions.tabs) { self.activities[$0] != nil } }
     }
 
-    public func revealFolder(of row: Board.Row) {
-        guard let folder = stories[row.id]?.folder else { return }
-        if !reveal(folder) { finish(.failed("a pasta não existe mais"), on: row.id) }
+    public func revealFolder(of id: String, from origin: Origin = .mac) {
+        guard let folder = stories(on: origin)[id]?.folder else { return }
+        if !reveal(folder) { finish(.failed("a pasta não existe mais"), on: id) }
     }
 
     public func unlockTabs(_ id: String) {
@@ -427,6 +465,8 @@ public final class RondaMonitor {
     /// Troca o que está na tela por um Mac inventado, para as capturas do README.
     public func useSampleMac() { present(SampleMac.snapshot(hasWorktrees: true)) }
 
+    func useSampleDisk() { diskTracker.useSample(SampleMac.disk) }
+
     /// Conversa de mentira, pelo mesmo motivo.
     public func useSampleStory(subject: String, request: String, reply: String, branch: String) {
         readConversation = { _ in SessionStory(subject: subject, request: request, reply: reply, branch: branch) }
@@ -435,10 +475,13 @@ public final class RondaMonitor {
 
     public static func tabRow(_ tab: BrowserTab, _ app: String) -> String { "aba|\(app)|\(tab.id)" }
 
-    /// Sem pergunta: o navegador reabre a aba, e a própria página avisa quando há algo por salvar.
-    public func close(_ tab: BrowserTab, in id: String) {
-        guard let pid = tabs[id]?.pid else { return }
-        perform(.tab(tab, browser: pid), accepted: nil, on: Self.tabRow(tab, id))
+    /// No Mac, sem pergunta: o navegador reabre a aba, e a própria página avisa quando há algo por salvar.
+    /// Pelo celular não há quem veja esse aviso nem quem a reabra, então pergunta.
+    public func close(_ tab: BrowserTab, in id: String, from origin: Origin = .mac) {
+        guard let pid = tabs(on: origin)[id]?.pid, activities[Self.tabRow(tab, id)]?.isBusy != true else { return }
+        let target = ActionTarget.tab(tab, browser: pid)
+        if origin == .phone { return ask("Fechar esta aba no Mac?", target, from: origin, on: Self.tabRow(tab, id)) }
+        perform(target, accepted: nil, from: origin, on: Self.tabRow(tab, id))
     }
 
     public func batch(_ id: String) -> Batch? { board?.batch(id) }
@@ -455,71 +498,73 @@ public final class RondaMonitor {
 
     private func worktree(_ id: String) -> Worktree? { snapshot?.projects.lazy.flatMap(\.worktrees).first { Board.rowId($0) == id } }
 
-    private func review(_ id: String) {
+    private func review(_ id: String, on viewer: Origin) {
         guard let worktree = worktree(id), FileManager.default.fileExists(atPath: worktree.path) else { return finish(.failed("a pasta não existe mais"), on: id) }
         let accounts = accountFolders().map(ClaudeAccount.init)
         let known = ClaudeAccount.last(in: [worktree.path, worktree.repository], among: accounts)
         let usual = accounts.first { $0.name == "padrão" } ?? ClaudeAccount(configDir: NSHomeDirectory() + "/.claude")
-        review = Review(worktree: worktree, accounts: accounts, account: known ?? usual, isAccountKnown: known != nil)
-        readReview()
-        readPastConversation(worktree.path)
+        reviews[viewer] = Review(worktree: worktree, accounts: accounts, account: known ?? usual, isAccountKnown: known != nil)
+        readReview(on: viewer)
+        readPastConversation(worktree.path, on: viewer)
     }
 
-    private func readPastConversation(_ path: String) {
+    private func readPastConversation(_ path: String, on viewer: Origin) {
         let read = readPast
         Task {
             let past = await Task.detached(priority: .userInitiated) { read(path) }.value
-            guard review?.worktree.path == path else { return }
-            review?.past = past
+            guard reviews[viewer]?.worktree.path == path else { return }
+            reviews[viewer]?.past = past
         }
     }
 
     /// Se a conversa da folha já está aberta em algum terminal.
-    public var isPastOpen: Bool {
-        guard let past = review?.past, let snapshot else { return false }
+    public func isPastOpen(on viewer: Origin = .mac) -> Bool {
+        guard let past = reviews[viewer]?.past, let snapshot else { return false }
         return past.isOpen(in: snapshot.projects.flatMap(\.sessions))
     }
 
-    public func resumePast() {
-        guard let review, let past = review.past, activities[review.activity]?.isBusy != true else { return }
+    public func resumePast(from origin: Origin = .mac) {
+        guard let review = reviews[origin], let past = review.past, activities[review.activity]?.isBusy != true else { return }
         dismiss(review.activity)
         show(.running("Abrindo a conversa"), on: review.activity)
         Task {
             do {
                 try await actions.sessions.resume(past.ticket)
-                finish(.done("Conversa aberta no terminal", undo: nil), on: review.activity)
+                finish(.done("Conversa aberta no terminal" + (origin == .phone ? " do Mac" : ""), undo: nil), on: review.activity)
             } catch { finish(Self.failure(error), on: review.activity) }
             await sample()
         }
     }
 
-    public func closeReview() {
-        if let review { dismiss(review.activity) }
-        review = nil
+    public func closeReview(on viewer: Origin = .mac) {
+        guard let review = reviews.removeValue(forKey: viewer) else { return }
+        // A outra tela pode estar na mesma folha: a pergunta é de quem a abriu, e o retorno fica enquanto alguém o vê.
+        let isShared = reviews.values.contains { $0.activity == review.activity }
+        if questions[review.activity].map({ $0.origin == viewer }) ?? !isShared { dismiss(review.activity) }
     }
 
-    public func choose(_ account: ClaudeAccount) {
-        review?.account = account
-        review?.isAccountKnown = true
+    public func choose(_ account: ClaudeAccount, on viewer: Origin = .mac) {
+        reviews[viewer]?.account = account
+        reviews[viewer]?.isAccountKnown = true
         // A pergunta aberta falava da conta anterior.
-        if let review { dismiss(review.activity) }
+        if let review = reviews[viewer], questions[review.activity]?.origin == viewer { dismiss(review.activity) }
     }
 
-    public func discardReviewed() {
-        guard let review, let work = review.work else { return }
+    public func discardReviewed(from origin: Origin = .mac) {
+        guard let review = reviews[origin], let work = review.work else { return }
         guard activities[review.activity]?.isBusy != true else { return }
-        ask(work.discardQuestion, .files(review.worktree, work), on: review.activity)
+        ask(work.discardQuestion, .files(review.worktree, work), from: origin, on: review.activity)
     }
 
     /// Apaga só a pasta. O trabalho fica na branch.
-    public func trashReviewedFolder() {
-        guard let review, activities[review.activity]?.isBusy != true else { return }
-        ask(review.worktree.folderQuestion, .folder(review.worktree), on: review.activity)
+    public func trashReviewedFolder(from origin: Origin = .mac) {
+        guard let review = reviews[origin], activities[review.activity]?.isBusy != true else { return }
+        ask(review.worktree.folderQuestion, .folder(review.worktree), from: origin, on: review.activity)
     }
 
-    public func takeReviewedToMain() {
-        guard let review, let work = review.work else { return }
-        perform(.mainline(review.worktree, work, review.account, isAccountKnown: review.isAccountKnown), accepted: nil, on: review.activity)
+    public func takeReviewedToMain(from origin: Origin = .mac) {
+        guard let review = reviews[origin], let work = review.work else { return }
+        perform(.mainline(review.worktree, work, review.account, isAccountKnown: review.isAccountKnown), accepted: nil, from: origin, on: review.activity)
     }
 
     /// Texto do botão que confirma a pergunta aberta na folha.
@@ -532,47 +577,48 @@ public final class RondaMonitor {
         }
     }
 
-    public func openTerminal() {
-        guard let review else { return }
+    public func openTerminal(from origin: Origin = .mac) {
+        guard let review = reviews[origin] else { return }
         Task { do { try await actions.sessions.openTerminal(in: review.worktree.path) } catch { warn(Self.failure(error), on: review.activity) } }
     }
 
     /// Aviso da folha que o causou. Não passa por cima de uma ação em curso, que manteria os botões travados, nem de uma pergunta.
     private func warn(_ activity: Activity, on id: String) {
-        guard review?.activity == id, activities[id]?.isBusy != true, questions[id] == nil else { return }
+        guard reviews.values.contains(where: { $0.activity == id }), activities[id]?.isBusy != true, questions[id] == nil else { return }
         finish(activity, on: id)
     }
 
     /// Mostra no Finder a pasta da folha ou um arquivo dela.
-    public func revealReviewed(_ file: String? = nil) {
-        guard let review else { return }
+    public func revealReviewed(_ file: String? = nil, from origin: Origin = .mac) {
+        guard let review = reviews[origin] else { return }
         if !reveal(review.worktree.path + (file.map { "/" + $0 } ?? "")) { warn(.failed("não está mais lá"), on: review.activity) }
     }
 
     private func followReview() {
-        guard let review else { return }
-        let exists = FileManager.default.fileExists(atPath: review.worktree.path)
-        self.review?.isGone = !exists
-        // Com um retorno na tela, como o de restaurar, a folha espera ele sair.
-        if let fresh = worktree(review.row) { self.review?.worktree = fresh } else if !exists, activities[review.activity] == nil { closeReview() }
-    }
-
-    private func readReview() {
-        guard let review else { return }
-        let path = review.worktree.path, repository = review.worktree.repository, shell = builder.shell
-        let others = (scan?.worktrees ?? snapshot?.projects.flatMap(\.worktrees) ?? []).filter { $0.repository == repository && $0.path != path }
-        let siblings = [LooseWork.Sibling(name: nil, path: repository)] + others.map { .init(name: $0.branch ?? ($0.path as NSString).lastPathComponent, path: $0.path) }
-        reading?.cancel()
-        reading = Task {
-            let base = await WorktreeFactsReader(shell: shell).baseBranch(of: repository)
-            let work = await LooseWorkReader(shell: shell).read(path, base: base, siblings: siblings)
-            // Outra folha pode ter sido aberta, ou uma leitura mais nova pedida.
-            guard !Task.isCancelled, self.review?.worktree.path == path else { return }
-            self.review?.reading = work.map(Review.Reading.ready) ?? .failed
+        for (viewer, review) in reviews {
+            let exists = FileManager.default.fileExists(atPath: review.worktree.path)
+            reviews[viewer]?.isGone = !exists
+            // Com um retorno na tela, como o de restaurar, a folha espera ele sair.
+            if let fresh = worktree(review.row) { reviews[viewer]?.worktree = fresh } else if !exists, activities[review.activity] == nil, activities[review.row] == nil { closeReview(on: viewer) }
         }
     }
 
-    private func ask(_ question: String, _ target: ActionTarget, from origin: Origin = .mac, on id: String) {
+    private func readReview(on viewer: Origin) {
+        guard let review = reviews[viewer] else { return }
+        let path = review.worktree.path, repository = review.worktree.repository, shell = builder.shell
+        let others = (scan?.worktrees ?? snapshot?.projects.flatMap(\.worktrees) ?? []).filter { $0.repository == repository && $0.path != path }
+        let siblings = [LooseWork.Sibling(name: nil, path: repository)] + others.map { .init(name: $0.branch ?? ($0.path as NSString).lastPathComponent, path: $0.path) }
+        reading[viewer]?.cancel()
+        reading[viewer] = Task {
+            let base = await WorktreeFactsReader(shell: shell).baseBranch(of: repository)
+            let work = await LooseWorkReader(shell: shell).read(path, base: base, siblings: siblings)
+            // Outra folha pode ter sido aberta, ou uma leitura mais nova pedida.
+            guard !Task.isCancelled, reviews[viewer]?.worktree.path == path else { return }
+            reviews[viewer]?.reading = work.map(Review.Reading.ready) ?? .failed
+        }
+    }
+
+    private func ask(_ question: String, _ target: ActionTarget, from origin: Origin, on id: String) {
         show(Question(target: target, accepted: question, origin: origin), question, on: id)
     }
 
@@ -594,11 +640,14 @@ public final class RondaMonitor {
 
     /// Clique no cartão de tarefa ou em "Encerrar projeto". Recebe o lote como estava na tela, e é ele que roda.
     /// Encerrar projeto e liberar sempre perguntam, porque a lista do que entra só aparece depois do clique.
-    public func start(_ batch: Batch) {
-        guard batches[batch.id] == nil else { return }
+    /// Pelo celular todo lote pergunta. A conferência que outra tela deixou aberta dá lugar a esta.
+    public func start(_ batch: Batch, from origin: Origin = .mac) {
+        if let current = batches[batch.id] { guard current.phase == .confirming, current.owner != origin else { return } }
+        guard batch.phase == .ready else { return }
         ended[batch.id] = nil
         var batch = batch
-        if batch.canChoose || batch.hasRisk {
+        (batch.owner, batch.number) = (origin, UUID())
+        if batch.canChoose || batch.hasRisk || origin == .phone {
             batch.phase = .confirming
             show(batch)
             dismissLater(batch.id, after: 180)
@@ -608,7 +657,7 @@ public final class RondaMonitor {
     }
 
     public func confirm(_ batch: Batch) {
-        guard var asked = batches[batch.id], asked.phase == .confirming, !asked.included.isEmpty else { return }
+        guard var asked = batches[batch.id], asked.phase == .confirming, asked.number == batch.number, !asked.included.isEmpty else { return }
         if asked.kind == .sweep {
             // A lista ficou parada na tela. O que voltou a ser usado sai dela, e o usuário confere de novo.
             let current = Set(snapshot?.sweep?.steps.map(\.id) ?? []), back = Set(asked.included.map(\.id)).subtracting(current)
@@ -624,7 +673,7 @@ public final class RondaMonitor {
 
     /// Marca ou desmarca um item na conferência.
     public func toggle(_ step: Batch.Step, in batch: Batch) {
-        guard var asked = batches[batch.id], asked.phase == .confirming, asked.canChoose else { return }
+        guard var asked = batches[batch.id], asked.phase == .confirming, asked.number == batch.number, asked.canChoose else { return }
         asked.toggle(step.id)
         show(asked)
         dismissLater(asked.id, after: 180)
@@ -647,12 +696,14 @@ public final class RondaMonitor {
         var running = batch
         running.phase = .running
         show(running)
-        Task { [batch] in
+        var actions = actions
+        actions.origin = batch.owner
+        Task { [batch, actions] in
             let end = await actions.run(batch) { await self.show($0) }
             show(end)
             ended[end.id] = end.phase
             // Com falha o cartão fica até o usuário ler.
-            if case .done = end.phase { dismissLater(end.id, after: 12) }
+            if case .done = end.phase { dismissLater(end.id, after: Self.patience(end.owner)) }
             await readDocker()
             await reload(nil)
         }
@@ -688,15 +739,13 @@ public final class RondaMonitor {
     }
 
     /// `idleFor` é o prazo curto pelo qual a stack aparece como parada, conferido de novo antes de parar.
-    private func perform(_ target: ActionTarget, accepted: String?, idleFor limit: TimeInterval? = nil, from origin: Origin = .mac, on id: String) {
+    private func perform(_ target: ActionTarget, accepted: String?, idleFor limit: TimeInterval? = nil, from origin: Origin, on id: String) {
         guard activities[id]?.isBusy != true else { return }
         let locks = locks
         guard !locks.isInRunningBatch(id) else { return finish(.failed("já está em andamento"), on: id) }
         var isTrashingFolder: Bool { if case .folder = target { true } else { false } }
         guard !locks.clashesWithDocker(id), !(isTrashingFolder && locks.isDockerBusy) else { return finish(.failed("há outra ação em curso no Docker, espere ela terminar"), on: id) }
         guard !locks.clashesWithOwner(id) else { return finish(.failed("há outra ação em curso nele, espere ela terminar"), on: id) }
-        // Uma pergunta de outra tela não pode dispensar o retorno desta ação.
-        questions[id] = nil
         show(.running("Conferindo"), on: id)
         if case .copies(_, let items) = target { reached[id] = Set(items.flatMap { [$0.id, $0.owner] }) }
         if let owner = snapshot?.portOwner(id) { reached[id] = [owner] }
@@ -739,6 +788,8 @@ public final class RondaMonitor {
 
     private func show(_ activity: Activity, on id: String) {
         dismissals.removeValue(forKey: id)?.cancel()
+        // Uma pergunta de outra tela não pode dispensar o retorno desta ação.
+        if !activity.isQuestion { questions[id] = nil }
         activities[id] = activity
     }
 
@@ -778,7 +829,7 @@ public final class RondaMonitor {
         await sample()
     }
 
-    private func readHistory() async { history = try? await actions.history.entries() }
+    func readHistory() async { history = try? await actions.history.entries() }
 
     private func scanWorktrees() async {
         guard !isScanning else { return needsRescan = true }
@@ -790,7 +841,7 @@ public final class RondaMonitor {
         folders = scan?.folders ?? []
         isScanning = false
         // A main ou outra worktree podem ter mudado sem que esta mude.
-        readReview()
+        reviews.keys.forEach(readReview)
     }
 
     /// Mostra logo o que já se sabe e só refaz a varredura se o `origin` foi consultado, com sucesso ou não.

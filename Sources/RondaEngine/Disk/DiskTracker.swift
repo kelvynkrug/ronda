@@ -17,11 +17,20 @@ import Observation
 
     func items(_ source: DiskInventory.Source, keeping: @MainActor (String) -> Bool) -> [DiskItem] { inventory[source].filter { !erased.contains($0.id) || keeping($0.id) } }
 
+    #if DEBUG
+    /// Itens inventados, para as capturas não lerem o disco de ninguém.
+    func useSample(_ items: [DiskInventory.Source: [DiskItem]]) { (inventory.items, isSample) = (items, true) }
+    @ObservationIgnored private var isSample = false
+    #endif
+
     func markErased(_ id: String) { erased.insert(id) }
 
     /// Cada parte aparece assim que chega: a Lixeira demora bem mais que o resto.
     /// `fresh` vale mais que a leitura em curso da mesma parte, que pode ter começado antes de algo sair.
     func read(_ sources: [DiskInventory.Source], fresh: Bool, keeping: @MainActor (String) -> Bool) async {
+        #if DEBUG
+        if isSample { return }
+        #endif
         let sources = sources.filter { fresh || reads[$0] == nil }, read = UUID()
         for source in sources { reads[source] = read }
         await withTaskGroup(of: (DiskInventory.Source, [DiskItem]?).self) { [collector] group in

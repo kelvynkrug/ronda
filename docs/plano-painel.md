@@ -1,6 +1,6 @@
 # Painel da Ronda no iPhone
 
-Data: 31/12/2026. Situação: P0 e P1 entregues, faltando conferir no iPhone Duo. P2 e P3 a fazer.
+Data: 31/12/2026, com o desenho das cinco abas em 01/01/2027. Situação: P0 e P1 entregues; P2 e P3 prontas, juntas, à espera do teste no aparelho.
 
 ## Objetivo
 
@@ -20,7 +20,7 @@ Ver o que pesa no Mac e agir pelo iPhone, pela rede do Tailscale, quando não se
 | Servidor | `NWListener` com `requiredLocalEndpoint` em `127.0.0.1:47381`, HTTP/1.1 mínimo, sem dependência | Sem fixar o endereço ele escutaria em todas as redes. Um pedido por conexão, sem `Transfer-Encoding` nem `Content-Length` repetido. Limites: 16 KB de cabeçalho, 64 KB de corpo, 16 conexões, 10 s para o pedido chegar |
 | Publicação | `tailscale serve --https=8445`, porta própria, feita e desfeita pela chave em Ajustes. Se a porta for de outro serviço ou estiver no Funnel, a Ronda não mexe nela | Na 443 podem morar outros serviços do Mac. Mesma origem deixaria uma página de lá chamar o painel |
 | Leitura | Um fluxo por `fetch`, com o retrato da tela aberta assim que ele muda, no máximo 5 por segundo, e um sinal de vida a cada 5 s | `EventSource` não aceita cabeçalho de autorização |
-| Ação | `POST /command` com um comando de uma lista fechada | O celular manda o id da linha, nunca caminho, pid ou texto de comando. Arquivo da folha vai pelo índice |
+| Ação | `POST /command` com um comando de uma lista fechada | O celular aponta algo que estava no último retrato enviado a ele, e a Ronda procura o alvo no estado do Mac. Caminho livre, pid e texto de comando não entram |
 | Página | HTML, CSS e JavaScript próprios, sem framework, em `Sources/RondaPanel/Web` | Mesma regra de zero dependência |
 
 ### Mais de uma tela olhando
@@ -29,7 +29,7 @@ Hoje `setOpen` é um booleano: um popover que fecha limpa as linhas abertas e di
 
 O Mac não percebe que o iPhone foi suspenso. Por isso o fluxo dura 60 s e o celular o renova; sem renovação, a Ronda volta ao ritmo de fundo.
 
-- **Folha da worktree:** é uma só. Todo comando dela leva a worktree e o commit vistos, e é recusado se a folha já for outra.
+- **Folha da worktree:** uma por tela. Todo comando dela leva a worktree e o commit vistos, e é recusado se algo mudou. "Levar para a main" leva também a conta que estava na tela.
 - **Linhas abertas:** o celular pede "abrir" ou "fechar", nunca "inverter".
 - **Ordem da lista:** no celular ela não muda enquanto o dedo está na tela.
 - **Rascunho da pergunta à IA:** fica em cada tela. A conversa é a mesma.
@@ -44,7 +44,7 @@ O celular passa a encerrar processos e a apagar sem volta, então o painel nasce
 4. **Identidade do Tailscale:** o login do cabeçalho tem de ser o do dono, só como reforço. Qualquer processo do Mac fala com a porta local e pode inventar o cabeçalho. `Host` tem de ser o endereço do painel, com a porta.
 5. **Página:** CSP sem script embutido nem origem externa. Nomes de worktree, títulos de abas e respostas da IA entram só como texto.
 6. **Cache:** `no-store` em tudo o que tem dado. O service worker guarda só a casca do app.
-7. **Rastro:** o histórico marca o que foi feito pelo celular.
+7. **Rastro:** o histórico marca as ações feitas pelo celular. Desfazer e mudar regra ou pasta não ganham marca.
 
 Fora do alcance: um programa malicioso rodando neste Mac. Com a Ronda fechada, o endereço continua publicado e sem resposta; desligar a chave é o que o tira do ar.
 
@@ -85,17 +85,68 @@ Cada uma termina com suíte verde, `cr`, capturas nos três tamanhos e aprovaç�
 |---|---|---|
 | P0 | No motor, sem tela nova: conjunto de telas, número da pergunta, origem do comando e a trava do acesso | O popover se comporta como antes; Tailscale e Ronda são recusados por todos os caminhos |
 | P1 | Servidor, pareamento, liga e desliga na Ronda, tela inicial; encerrar sessão, parar stack e fechar app, com pergunta, retorno e desfazer | Sem parear nada responde, inclusive pelo endereço da rede local; pergunta velha, comando repetido e linha que mudou não agem |
-| P2 | Lista completa por projeto, lotes, histórico, folha da worktree, disco e regras | Folha trocada no popover não recebe comando do celular |
-| P3 | Conversa com a IA, conversas das sessões, abas do navegador; tela para quando o Mac não responde | Título de aba e trecho de conversa não ficam guardados no celular |
+| P2 e P3 | Juntas, numa entrega: o app inteiro no iPhone, em cinco abas. Desenho abaixo | O que se faz no popover se faz no celular, menos o que está em "Só no Mac"; uma tela não mexe no que a outra tem aberto |
 
 A publicação no Tailscale acontece ao fim da P1, quando a chave é ligada em Ajustes.
+
+## O app inteiro no iPhone
+
+### Abas
+
+| Aba | Conteúdo |
+|---|---|
+| Início | O Alívio, mais "Rever e soltar", que abre o lote do que está parado |
+| Tudo | Mostradores, agrupamento, ordem, grupos, tarefas concluídas, encerrar projeto, trabalho esquecido, MCPs repetidos, portas e órfãos |
+| Disco | Cache do npm, Lixeira, simuladores, imagens do Docker e versões do iOS |
+| Conversa | A mesma conversa do popover, com os cartões de ação e de regra |
+| Mais | Histórico com desfazer e sobras por dia, regras de limpeza, projetos e pastas |
+
+Barra na lateral com ele fechado ou deitado, embaixo com ele aberto em pé. Num iPhone comum, embaixo. Tocar numa linha abre o detalhe: processos, containers, trechos da conversa, abas do navegador, lote ou folha da worktree. O detalhe de dentro empilha, e o gesto de voltar desfaz um passo.
+
+### O que é de cada tela e o que é dos dois
+
+| Coisa | De quem |
+|---|---|
+| Ações em curso, retorno, histórico, regras, pastas, órfãos mantidos e conversa | Dos dois |
+| Pergunta aberta e lote em conferência | De quem abriu. A outra tela continua vendo o botão, e o pedido dela toma o lugar |
+| Folha da worktree, linhas abertas, agrupamento e ordem | Uma de cada |
+
+- O lote em conferência tem dono e um número, que nasce com ele. A confirmação do celular leva o número e os itens marcados que estavam na tela. Se algo for diferente, nada roda.
+- Lote pedido pelo celular roda com a origem dele: vale a trava do Tailscale e o histórico diz "pelo iPhone".
+- A folha do celular é lida por um `Review` próprio. As perguntas dela passam pelo mesmo caminho das outras, e a folha e a linha da mesma worktree esperam uma pela outra.
+
+### Fluxo
+
+O celular manda o lugar inteiro a cada troca (`open`): aba, detalhes abertos, agrupamento e ordem. O retrato traz só isso. O retrato repete o lugar: se não for o que o celular quer, porque o Mac esqueceu ou um pedido se perdeu, ele pede de novo. Ao trocar de aba aparece na hora o último retrato dela, com os botões travados até o novo chegar. Por isso todo `open` recebe um retrato inteiro de volta, mesmo que nada tenha mudado.
+
+O toque é recusado por 400 ms quando um botão que age mudou de lugar na tela sem a pessoa ter pedido. O histórico do navegador guarda só a profundidade, sem nenhum id, e o gesto de voltar fecha o detalhe de cima.
+
+O retrato leva também a versão da página. Se a Ronda for atualizada com o app aberto no celular, ele se recarrega, uma vez por versão e nunca com uma pergunta pela metade.
+
+### Perguntas
+
+Só o botão cheio age num toque. O resto pergunta, inclusive fechar aba, que no Mac não pergunta. Não perguntam, por não encerrarem nem apagarem: desfazer, manter órfão, regras, pastas, abrir algo no Mac e falar com a IA. Começar outra conversa pergunta, porque ela some também do Mac.
+
+### Só no Mac
+
+- Adicionar pasta nova: depende da janela de escolha do macOS. Tirar e pôr de volta funciona no celular, e uma pasta escolhida no Mac pode ser devolvida por ele até a Ronda fechar ou o iPhone ser despareado.
+- Dar a permissão para ler as abas do navegador.
+- Sair da Ronda, ligar o painel e parear.
+- Mostrar no Finder um arquivo específico da folha. A pasta inteira e o terminal dá para abrir, no Mac.
 
 ## Decisões de 31/12/2026
 
 - Desenho B, "Alívio": abre com quanto dá para soltar sem perder nada, e os botões logo abaixo.
-- Títulos de abas e trechos de conversa podem aparecer na tela do iPhone pareado, sem ser guardados nele. Entra na P3.
+- Títulos de abas e trechos de conversa podem aparecer na tela do iPhone pareado, sem ser guardados nele.
 - Commit, instalação e publicação no Tailscale são aprovados a cada etapa.
 
 ## Conferir no aparelho
 
 O tamanho real da página no iPhone Duo fechado e aberto, o recorte da câmera no app instalado e o fluxo passando pelo Tailscale sem ficar retido.
+
+## Decisões de 01/01/2027
+
+- Textos e decisões que as duas telas mostram ficam no motor (`ScreenText.swift`), para não haver duas versões.
+- O celular recusa apagar a pasta que contém a própria Ronda.
+- Cinco abas fixas, com o Alívio como tela inicial.
+- P2 e P3 numa entrega só.

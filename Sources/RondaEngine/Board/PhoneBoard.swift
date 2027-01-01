@@ -25,8 +25,6 @@ public struct PhoneBoard: Sendable, Equatable {
         cpuPercent = snapshot.load.cpuPercent
         let before = Dictionary((previous?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let current = Board.catalog(snapshot).filter { [.session, .stack, .app].contains($0.row.kind) }.map { project, row in
-            var row = row
-            if let refusal = snapshot.target(of: row)?.remoteRefusal { row.action = Board.Action(title: "Ver", effect: .explain(refusal), help: "") }
             let section: Section = row.action?.isRecommended == true ? .safe : row.needsAttention ? .watch : .busy
             // Com pergunta ou retorno na tela, a linha não muda de grupo debaixo do dedo.
             let held = activities[row.id] == nil ? nil : before[row.id]?.section

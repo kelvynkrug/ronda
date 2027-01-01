@@ -51,30 +51,20 @@ struct BatchCard: View {
                 .accessibilityLabel("Fechar tarefa \(batch.title)")
         case .confirming:
             Button("Cancelar") { monitor.dismiss(batch.id) }.buttonStyle(ActionButtonStyle(kind: .plain))
-            Button(confirmTitle) { monitor.confirm(batch) }.buttonStyle(ActionButtonStyle(kind: batch.hasRisk ? .warning : .filled)).disabled(batch.included.isEmpty)
+            Button(batch.confirmTitle) { monitor.confirm(batch) }.buttonStyle(ActionButtonStyle(kind: batch.hasRisk ? .warning : .filled)).disabled(batch.included.isEmpty)
         case .running: EmptyView()
         case .done, .failed: Button("Entendi") { monitor.dismiss(batch.id) }.buttonStyle(ActionButtonStyle(kind: .plain))
         }
     }
 
     private var icon: String { switch batch.kind { case .task: "checkmark.seal"; case .project: "power"; case .sweep: "sparkles" } }
-    private var confirmTitle: String { switch batch.kind { case .task: "Fechar"; case .project: "Encerrar"; case .sweep: "Liberar" } }
-
-    /// Na conferência, o total acompanha o que está marcado.
-    private var chosen: String {
-        let freed = batch.freed
-        let parts = [freed.memory > 0 ? Format.size(freed.memory) + " de memória" : nil, freed.disk > 0 ? Format.size(freed.disk) + " para a Lixeira" : nil].compactMap(\.self)
-        return batch.included.isEmpty ? "Nada marcado." : (parts.isEmpty ? "" : parts.joined(separator: " e ") + ". ") + "Dá para desfazer pelo Histórico."
-            + (batch.included.contains { $0.kind == .stack } ? " O Docker pode segurar a parte das stacks até ser reiniciado." : "")
-    }
 
     private var status: (text: String, color: Color) {
         switch batch.phase {
-        case .ready: (batch.note, Theme.mudo)
-        case .confirming: batch.hasRisk ? ("Confira os avisos. Fechar mesmo assim?", Theme.ambar) : (chosen, Theme.mudo)
-        case .running: ("Em andamento…", Theme.mudo)
-        case .done(let text): (text, Theme.menta)
-        case .failed(let text): (text, Theme.coral)
+        case .confirming where batch.hasRisk: (batch.status, Theme.ambar)
+        case .ready, .confirming, .running: (batch.status, Theme.mudo)
+        case .done: (batch.status, Theme.menta)
+        case .failed: (batch.status, Theme.coral)
         }
     }
 
@@ -121,7 +111,7 @@ private struct BatchStepRow: View {
                 Image(systemName: icon).font(.system(size: toggle == nil ? 10 : 13, weight: .semibold)).foregroundStyle(toggle != nil && step.isIncluded ? Theme.menta : color).frame(width: 14)
                 Text(step.title).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(color).lineLimit(1).layoutPriority(1)
+                Text(step.status).font(.system(size: 11.5)).foregroundStyle(color).lineLimit(1).layoutPriority(1)
             }
             if case .failed(let text) = step.state { note(text.prefix(1).uppercased() + text.dropFirst(), Theme.coral) }
             else if step.state == .waiting, let risk = step.risk { note(risk, Theme.ambar) }
@@ -140,16 +130,6 @@ private struct BatchStepRow: View {
         case .running: "ellipsis"
         case .done: "checkmark"
         case .failed: "xmark"
-        }
-    }
-
-    private var detail: String {
-        switch step.state {
-        case .waiting: [step.verb, step.bytes.map(Format.size)].compactMap(\.self).joined(separator: " · ")
-        case .running(let text): text + "…"
-        case .done: "feito"
-        case .failed: "falhou"
-        case .notRun: "não feito"
         }
     }
 

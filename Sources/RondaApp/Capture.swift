@@ -73,7 +73,7 @@ import SwiftUI
                 if CommandLine.arguments.contains("--imagens") { monitor.diskRows(.images).forEach { print($0.tone == .attention ? "pedida" : "livre", $0.title, $0.detail) } }
                 if let title = option("--disco"), let row = DiskInventory.Source.allCases.flatMap(monitor.diskRows).first(where: { $0.title == title }) { monitor.act(on: row.id) }
             }
-            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, panel: samplePanel(monitor), height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : CommandLine.arguments.contains("--disco") ? .disk : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init), sampleMetric: CommandLine.arguments.contains("--metrica") ? sampleMetric : nil))
+            let view = states ? AnyView(ActivitySamples()) : AnyView(PopoverView(monitor: monitor, conversation: conversation, panel: samplePanel(monitor, conversation), height: option("--altura").flatMap(Double.init).map { CGFloat($0) } ?? (expanded ? 2600 : 760), showsWarnings: showsWarnings, startsExpanded: expanded, screen: CommandLine.arguments.contains("--conversa") ? .conversation : CommandLine.arguments.contains("--historico") ? .history : CommandLine.arguments.contains("--regras") ? .rules : CommandLine.arguments.contains("--disco") ? .disk : .list, shownGauge: option("--dica").flatMap(Meter.Kind.init), sampleMetric: CommandLine.arguments.contains("--metrica") ? sampleMetric : nil))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host
@@ -107,8 +107,8 @@ import SwiftUI
     }
 
     /// Nunca liga de verdade: só mostra cada situação do cartão.
-    private static func samplePanel(_ monitor: RondaMonitor) -> Panel {
-        let panel = Panel(monitor: monitor)
+    private static func samplePanel(_ monitor: RondaMonitor, _ conversation: Conversation) -> Panel {
+        let panel = Panel(monitor: monitor, conversation: conversation)
         if let state = option("--painel") { panel.useSample(state) }
         return panel
     }

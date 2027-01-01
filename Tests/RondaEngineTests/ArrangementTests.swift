@@ -208,11 +208,12 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         monitor.present(data)
         let sweep = try #require(monitor.board?.sweep)
         monitor.start(sweep)
+        let asked = try #require(monitor.board?.sweep)
         data.projects[0].sessions[0].lastActivity = now
         data.projects[0].worktrees = []
         data.projects[0].stacks = []
         monitor.present(data)
-        monitor.confirm(sweep)
+        monitor.confirm(asked)
         #expect(monitor.board?.sweep?.steps.isEmpty == true)
         #expect(monitor.board?.sweep?.phase == .failed("Nada foi feito: o que estava na lista não está mais parado"))
     }
@@ -237,9 +238,9 @@ private func titles(_ grouping: Arrangement.Grouping, _ order: Arrangement.Order
         data.generatedAt = .distantFuture
         for index in data.projects[0].sessions.indices { data.projects[0].sessions[index].lastActivity = now }
         monitor.present(data)
+        monitor.start(try #require(monitor.board?.sweep))
         let sweep = try #require(monitor.board?.sweep)
-        monitor.start(sweep)
-        #expect(monitor.board?.sweep?.phase == .confirming)
+        #expect(sweep.phase == .confirming)
         for step in sweep.steps { monitor.toggle(step, in: sweep) }
         monitor.confirm(sweep)
         #expect(monitor.board?.sweep?.phase == .confirming, "sem nada marcado não há o que rodar")

@@ -10,7 +10,7 @@ struct WorktreeHeader: View {
             CircleButton(symbol: "chevron.left", label: "Voltar", hint: "Voltar (Esc)") { monitor.closeReview() }
             VStack(alignment: .leading, spacing: 1) {
                 Text(review.title).font(Theme.rounded(15)).truncationMode(.middle).accessibilityAddTraits(.isHeader)
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
+                Text(monitor.reviewDetail(review)).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
             }
             .lineLimit(1)
             Spacer(minLength: 8)
@@ -19,10 +19,6 @@ struct WorktreeHeader: View {
         .padding(EdgeInsets(top: 11, leading: 10, bottom: 8, trailing: 14))
         .background { Button("") { monitor.closeReview() }.keyboardShortcut(.cancelAction).opacity(0).accessibilityHidden(true) }
     }
-
-    private var detail: String {
-        [review.project, monitor.row(review.row)?.detail.components(separatedBy: " · ").first, review.worktree.diskBytes.map { Format.size($0) + " em disco" }].compactMap(\.self).joined(separator: " · ")
-    }
 }
 
 /// O que está solto na worktree e onde mais aquilo existe.
@@ -30,20 +26,13 @@ struct WorktreeSheet: View {
     let monitor: RondaMonitor
     let review: Review
 
-    /// A pasta também pode ter saído por fora, e aí nada garante que a branch continue.
-    private var wasTrashedHere: Bool { if case .done = monitor.activities[review.activity] { true } else { false } }
+    private var wasTrashedHere: Bool { if case .done = monitor.activity(review.activity) { true } else { false } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let past = review.past, !review.isGone { PastView(monitor: monitor, past: past) }
-            switch review.reading {
-            case _ where review.isGone: notice("A pasta não está mais aqui", review.worktree.branch.flatMap { !wasTrashedHere || review.worktree.state.isDisposable ? nil : "Os commits continuam na branch \($0). Não a apague antes de levá-los para a main." } ?? "Ela foi movida ou apagada.")
-            case .loading: notice("Lendo os arquivos", "Comparando com a main e com as outras worktrees do projeto.", isWorking: true)
-            case .failed: notice("Não deu para ler tudo", "Pode haver um conflito por resolver ou outro repositório dentro dela. Abra a pasta para ver de perto.")
-            case .ready(let work):
-                if work.files.isEmpty, work.commits.isEmpty {
-                    work.base == nil ? notice("Nenhum arquivo solto", "Sem uma main remota conhecida, não há como saber se falta levar algum commit." + (review.worktree.folderRefusal == nil && review.worktree.branch != nil ? " Tudo está na branch, que continua mesmo sem a pasta." : "")) : notice("Nada pendente aqui", "Nenhum arquivo solto e nenhum commit fora da main.")
-                }
+            if let text = review.notice(wasTrashedHere: wasTrashedHere) { notice(text.title, text.text, isWorking: review.reading == .loading && !review.isGone) }
+            if let work = review.work, !review.isGone {
                 if !work.files.isEmpty { WhereItIs(work: work) }
                 if !work.commits.isEmpty { CommitList(titles: work.commits, base: work.base) }
                 ForEach(Self.kinds, id: \.kind) { kind in
@@ -81,7 +70,7 @@ private struct PastView: View {
                 Text("Última conversa").font(Theme.rounded(13)).accessibilityAddTraits(.isHeader)
                 Text("há " + Format.elapsed(from: past.date, to: Date())).font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
                 Spacer(minLength: 4)
-                if monitor.isPastOpen {
+                if monitor.isPastOpen() {
                     Text("aberta agora").font(.system(size: 11.5)).foregroundStyle(Theme.mudo)
                 } else {
                     Button("Retomar") { monitor.resumePast() }.buttonStyle(ActionButtonStyle(kind: .soft)).hint("Abre esta conversa no terminal, de onde parou.")
@@ -99,22 +88,12 @@ private struct PastView: View {
 private struct WhereItIs: View {
     let work: LooseWork
 
-    private struct Part: Identifiable { var id: String, count: Int, color: Color, note: String? }
-
-    private var parts: [Part] {
-        var parts: [Part] = []
-        if work.onlyHere > 0 { parts.append(Part(id: "só \(work.onlyHere == 1 ? "existe" : "existem") aqui", count: work.onlyHere, color: Theme.ambar, note: nil)) }
-        if let twin = work.twin {
-            let loose = twin.count - twin.committed
-            parts.append(Part(id: twin.name.map { "também em " + $0 } ?? "também na pasta principal", count: twin.count, color: Theme.texto.opacity(0.55), note: loose == 0 ? "Lá em commit." : (twin.committed == 0 ? "Lá também" : "\(loose) lá também") + " sem commit. Se aquela pasta for limpa, só \(loose == 1 ? "resta" : "restam") aqui."))
-        }
-        if work.inMain > 0 { parts.append(Part(id: "já \(work.inMain == 1 ? "igual" : "iguais") na main", count: work.inMain, color: Theme.menta, note: nil)) }
-        let deleted = work.files.count - parts.reduce(0) { $0 + $1.count }
-        if deleted > 0 { parts.append(Part(id: deleted == 1 ? "apagado aqui" : "apagados aqui", count: deleted, color: Theme.texto.opacity(0.25), note: nil)) }
-        return parts
+    private func color(_ kind: LooseWork.Place.Kind) -> Color {
+        switch kind { case .here: Theme.ambar; case .twin: Theme.texto.opacity(0.55); case .main: Theme.menta; case .deleted: Theme.texto.opacity(0.25) }
     }
 
     var body: some View {
+        let parts = work.places
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text("\(work.files.count)").font(Theme.rounded(30)).monospacedDigit()
@@ -126,7 +105,7 @@ private struct WhereItIs: View {
             GeometryReader { area in
                 HStack(spacing: 3) {
                     ForEach(parts) { part in
-                        Capsule().fill(part.color).frame(width: max(6, (area.size.width - 3 * Double(parts.count - 1)) * Double(part.count) / Double(max(work.files.count, 1))))
+                        Capsule().fill(color(part.kind)).frame(width: max(6, (area.size.width - 3 * Double(parts.count - 1)) * Double(part.count) / Double(max(work.files.count, 1))))
                     }
                 }
                 .frame(width: area.size.width, alignment: .leading)
@@ -137,9 +116,9 @@ private struct WhereItIs: View {
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(parts) { part in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle().fill(part.color).frame(width: 7, height: 7)
+                        Circle().fill(color(part.kind)).frame(width: 7, height: 7)
                         VStack(alignment: .leading, spacing: 2) {
-                            (Text("\(part.count) ").fontWeight(.semibold) + Text(part.id)).font(.system(size: 12.5)).lineLimit(2)
+                            (Text("\(part.count) ").fontWeight(.semibold) + Text(part.text)).font(.system(size: 12.5)).lineLimit(2)
                             if let note = part.note { Text(note).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).fixedSize(horizontal: false, vertical: true) }
                         }
                     }
@@ -248,7 +227,7 @@ private struct FileRow: View {
                         Circle().fill(Theme.menta).frame(width: 6, height: 6)
                         Text("na main")
                     }
-                } else if let numbers {
+                } else if let numbers = file.numbers {
                     Text(numbers).monospacedDigit()
                 }
             }
@@ -262,11 +241,6 @@ private struct FileRow: View {
         .onHover { hovering = $0 && file.kind != .deleted }
         .hint(file.kind == .deleted ? file.path : file.path + "\nMostrar no Finder")
     }
-
-    private var numbers: String? {
-        let parts = [file.added.flatMap { $0 > 0 ? "+\($0)" : nil }, file.removed.flatMap { $0 > 0 ? "−\($0)" : nil }].compactMap(\.self)
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
-    }
 }
 
 /// Ações da folha, sempre à vista.
@@ -274,19 +248,12 @@ struct WorktreeActionBar: View {
     let monitor: RondaMonitor
     let review: Review
 
-    private var hasWork: Bool { review.work.map { !$0.files.isEmpty || !$0.commits.isEmpty || $0.base == nil } ?? false }
-    /// Nenhum commit depende da pasta: dá para apagar só ela.
-    private var canTrashFolder: Bool { !canDelete && review.worktree.folderRefusal == nil && review.work?.files.isEmpty == true }
-    /// Sem main remota não há para onde levar, então apagar a pasta vira a ação principal.
-    private var hasNowhereToGo: Bool { canTrashFolder && review.work?.base == nil }
-    private var folderTitle: String { review.worktree.branch == nil ? "Apagar a pasta" : "Apagar a pasta e manter a branch" }
     private static let folderHint = "Move a pasta para a Lixeira. Os commits continuam no repositório, e dá para restaurar."
-    /// Sem nada pendente, a lista já oferece apagar.
-    private var canDelete: Bool { review.work?.files.isEmpty == true && monitor.row(review.row)?.action?.effect == .end }
+    private var main: Review.Main { review.main(canDelete: monitor.canDelete(review)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let activity = monitor.activities[review.activity] {
+            if let activity = monitor.activity(review.activity) {
                 ActivityRow(
                     activity: activity, icon: "arrow.triangle.branch", title: review.title, confirmTitle: monitor.confirmTitle(review.activity) ?? "Seguir",
                     confirm: { monitor.confirm(review.activity) }, dismiss: { monitor.dismiss(review.activity) }, undo: { monitor.undo($0, on: review.activity) }
@@ -294,7 +261,7 @@ struct WorktreeActionBar: View {
             }
             if !isAsking, !review.isGone {
                 HStack(spacing: 8) {
-                    if canDelete {
+                    if main == .delete {
                         Button {
                             let row = review.row
                             monitor.closeReview()
@@ -302,33 +269,33 @@ struct WorktreeActionBar: View {
                         } label: { Label("Apagar worktree", systemImage: "trash").frame(maxWidth: .infinity) }
                             .buttonStyle(WideButtonStyle())
                             .hint(Self.folderHint)
-                    } else if hasNowhereToGo {
-                        Button { monitor.trashReviewedFolder() } label: { Label(folderTitle, systemImage: "trash").frame(maxWidth: .infinity) }
+                    } else if main == .trash {
+                        Button { monitor.trashReviewedFolder() } label: { Label(review.folderTitle, systemImage: "trash").frame(maxWidth: .infinity) }
                             .buttonStyle(WideButtonStyle())
                             .hint(Self.folderHint)
                     } else {
                         Button { monitor.takeReviewedToMain() } label: { Label("Levar para a main com IA", systemImage: "sparkles").frame(maxWidth: .infinity) }
                             .buttonStyle(WideButtonStyle())
-                            .disabled(!hasWork)
+                            .disabled(!review.hasWork)
                             .hint("Abre o Claude nesta pasta, em modo de plano e com este diagnóstico. Você aprova por lá.")
                     }
                     IconButton(symbol: "terminal", label: "Abrir no terminal") { monitor.openTerminal() }
                     IconButton(symbol: "folder", label: "Mostrar no Finder") { monitor.revealReviewed() }
                     if review.work?.files.isEmpty == false {
                         IconButton(symbol: "trash", label: "Descartar os arquivos", hint: "Descartar os arquivos. A Ronda guarda uma cópia para restaurar") { monitor.discardReviewed() }
-                    } else if canTrashFolder, !hasNowhereToGo {
-                        IconButton(symbol: "trash", label: folderTitle, hint: folderTitle + ". " + Self.folderHint) { monitor.trashReviewedFolder() }
+                    } else if review.canTrashFolder, main == .take {
+                        IconButton(symbol: "trash", label: review.folderTitle, hint: review.folderTitle + ". " + Self.folderHint) { monitor.trashReviewedFolder() }
                     }
                 }
                 .disabled(isBusy)
-                if hasWork, !canDelete, !hasNowhereToGo { account.disabled(isBusy) }
+                if review.hasWork, main == .take { account.disabled(isBusy) }
             }
         }
         .padding(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))
     }
 
-    private var isBusy: Bool { monitor.activities[review.activity]?.isBusy == true }
-    private var isAsking: Bool { if case .confirming? = monitor.activities[review.activity] { true } else { false } }
+    private var isBusy: Bool { monitor.activity(review.activity)?.isBusy == true }
+    private var isAsking: Bool { if case .confirming? = monitor.activity(review.activity) { true } else { false } }
 
     private var account: some View {
         HStack(spacing: 4) {

@@ -20,8 +20,8 @@ struct StoryView: View {
         VStack(alignment: .leading, spacing: 8) {
             if let text = story.story {
                 StoryLines(story: text)
-            } else {
-                Text(story.isReading ? "Lendo a conversa…" : "Não há conversa gravada que a Ronda saiba ler.").font(.system(size: 12)).foregroundStyle(Theme.mudo)
+            } else if let note = story.note {
+                Text(note).font(.system(size: 12)).foregroundStyle(Theme.mudo)
             }
             if let folder = story.folder {
                 HStack(spacing: 6) {
@@ -44,9 +44,7 @@ struct StoryLines: View {
     let story: SessionStory
 
     var body: some View {
-        if let subject = story.subject { line("Assunto", subject) }
-        if let request = story.request { line("Seu último pedido", request) }
-        if let reply = story.reply { line("Onde parou", reply) }
+        ForEach(story.lines) { line($0.title, $0.text) }
     }
 
     private func line(_ title: String, _ text: String) -> some View {
@@ -89,7 +87,7 @@ struct TabsView: View {
 
     @ViewBuilder private func row(_ tab: BrowserTab) -> some View {
         let key = RondaMonitor.tabRow(tab, id)
-        if let activity = monitor.activities[key] {
+        if let activity = monitor.activity(key) {
             ActivityRow(activity: activity, icon: "globe", title: tab.title, confirmTitle: "", confirm: {}, dismiss: { monitor.dismiss(key) }, undo: { _ in })
         } else {
             HStack(spacing: 10) {

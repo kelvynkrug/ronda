@@ -104,6 +104,27 @@ import Testing
         #expect(docker.up.isEmpty && entry.isRemote == true && entry.undo == .startStack(containers: ["c1"]))
     }
 
+    /// Apagar a pasta de onde a Ronda roda a derrubaria, e pelo celular não há como abri-la de novo.
+    @Test func phoneCannotTrashTheFolderRondaRunsFrom() throws {
+        var remote = Actions(history: History(directory: try scratch()))
+        remote.origin = .phone
+        func worktree(_ path: String) -> Worktree { Worktree(path: path, repository: "/p", branch: "b", head: "abc", state: .dead, looseFiles: 0, ignoredFiles: [], processesInside: 0, diskBytes: 1) }
+        let own = worktree((Bundle.main.bundlePath as NSString).deletingLastPathComponent), other = worktree("/outra/pasta")
+        for target in [ActionTarget.worktree(own), .folder(own)] { #expect(throws: ActionError.self) { try remote.refuseCuttingAccess(target) } }
+        for target in [ActionTarget.worktree(other), .folder(other)] { try remote.refuseCuttingAccess(target) }
+    }
+
+    /// A pergunta aberta numa tela não congela a ordem da outra.
+    @Test @MainActor func questionHoldsOnlyItsOwnList() async throws {
+        let docker = try FakeDocker(["c1", "c2"], temporary: "c2")
+        defer { try? FileManager.default.removeItem(at: docker.folder) }
+        let (monitor, id) = try await monitor(docker)
+        monitor.act(on: id, from: .phone)
+        #expect(monitor.isHolding(on: .phone) && !monitor.isHolding(on: .mac))
+        monitor.act(on: id)
+        #expect(!monitor.isHolding(on: .phone) && monitor.isHolding(on: .mac))
+    }
+
     /// Fechar o popover, que avisa mais de uma vez, não tira a pergunta do celular. E vice-versa.
     @Test @MainActor func eachScreenTakesOnlyItsOwnQuestions() async throws {
         let docker = try FakeDocker(["c1", "c2"], temporary: "c2")
@@ -126,6 +147,20 @@ import Testing
         #expect(monitor.activities.isEmpty)
     }
 
+    /// A conferência do celular não muda o quadro do Mac, e mesmo assim o celular precisa saber.
+    @Test @MainActor func phoneIsWarnedOfItsOwnBatchAndQuestion() async throws {
+        let monitor = RondaMonitor(builder: SnapshotBuilder(roots: ["/nao-existe"], shell: Shell(tools: Tools(searchPath: []))), defaults: try testDefaults())
+        monitor.present(SampleMac.snapshot())
+        func batch() -> Batch? { monitor.phoneList(Arrangement())?.batch(Batch.sweepId) }
+        #expect(await warns({ _ = batch() }) { monitor.start(batch()!, from: .phone) })
+        let step = try #require(batch()?.steps.first)
+        #expect(await warns({ _ = batch() }) { monitor.toggle(step, in: batch()!) })
+        #expect(batch()?.steps.first?.isIncluded == false && monitor.board?.sweep?.phase == .ready)
+        let row = "stack|padaria"
+        monitor.act(on: row, from: .phone)
+        #expect(await warns({ _ = monitor.phoneQuestion(on: row) }) { monitor.act(on: row, from: .phone) })
+    }
+
     @Test @MainActor func appsAskAndTailscaleExplains() throws {
         let monitor = RondaMonitor(builder: SnapshotBuilder(roots: ["/nao-existe"], shell: Shell(tools: Tools(searchPath: []))), defaults: try testDefaults())
         func app(_ pid: Int32, _ name: String, _ bundle: String) -> MachineApp {
@@ -138,7 +173,7 @@ import Testing
         let said = Dictionary(uniqueKeysWithValues: try #require(monitor.phoneBoard()).items.map { ($0.row.title, monitor.activities[$0.id]) })
         #expect(said["Notas"] == .confirming("Sair Notas?"))
         #expect(said["Orca"] == .confirming("Se você está usando o Mac pelo Orca agora, a conexão cai. Sair Orca?"))
-        #expect(monitor.phoneBoard()?.items.first { $0.row.title == "Tailscale" }?.row.action?.title == "Ver")
+        #expect(monitor.phoneBoard()?.items.map { monitor.onPhone($0.row).action?.title } == ["Sair", "Sair", "Ver"])
         guard case .note? = said["Tailscale"] else { Issue.record("o Tailscale perguntou"); return }
     }
 }

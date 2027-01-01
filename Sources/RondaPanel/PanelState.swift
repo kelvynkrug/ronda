@@ -1,111 +1,305 @@
 import Foundation
 import RondaEngine
 
-/// O que vai para o celular. Tudo já em texto, e nada além do que a tela mostra.
-struct PanelState: Encodable, Equatable {
-    struct Memory: Encodable, Equatable {
-        var used: String
-        /// "41,3 de 48 GB".
-        var usage: String
-        /// De 0 a 1.
-        var share: Double
-        var level: String
-        var text: String
-    }
+/// Onde o celular está. Ele manda o lugar inteiro a cada troca, então nada se perde quando o Mac o esquece.
+struct Place: Codable, Equatable {
+    enum Tab: String, Codable { case home, all, disk, talk, more }
 
-    struct Section: Encodable, Equatable {
-        var id: String
-        var size: String?
-        /// Fatia da memória do Mac, de 0 a 1.
-        var share: Double
-        var rows: [Row]
-    }
+    var tab = Tab.home
+    /// Detalhes abertos, de fora para dentro.
+    var open: [String] = []
+    var grouping = Arrangement.Grouping.project
+    var order = Arrangement.Order.memory
 
-    struct Row: Encodable, Equatable {
-        struct Action: Encodable, Equatable { var title: String; var isFull: Bool }
-        struct Undo: Encodable, Equatable { var id: UUID; var title: String }
-        struct Activity: Encodable, Equatable {
-            var kind: String
-            var text: String
-            var question: UUID?
-            var undo: Undo?
+    static let rules = "regras", folders = "pastas"
+}
+
+/// O que vai para o celular: a aba e o detalhe que ele tem à vista. Tudo já em texto, com o que está à vista ou a um toque na mesma aba. Os ids levam caminho e pid, e não aparecem.
+struct PanelState: Encodable {
+    struct Row: Encodable {
+        struct Action: Encodable {
+            /// `end` age, `see` explica, `mac` abre algo lá, `open` mostra o detalhe.
+            enum Kind: String, Encodable { case end, see, mac, open }
+            var title: String
+            var kind: Kind
+            var isFull: Bool
         }
-
         var id: String
         var title: String
         var detail: String
         var size: String?
         var presence: String?
         var isGrowing: Bool
+        var opens: Bool
         var action: Action?
+        /// Rótulo da lixeira ao lado do botão.
+        var trash: String?
+        /// "Manter" ou "Listar", nos órfãos.
+        var keep: String?
         var activity: Activity?
     }
 
-    struct Part: Encodable, Equatable { var id: String; var title: String; var detail: String; var size: String? }
-    struct Open: Encodable, Equatable { var row: Row; var help: String?; var parts: [Part] }
-
-    var memory: Memory?
-    var cpu: String?
-    var sections: [Section] = []
-    var open: Open?
-}
-
-@MainActor extension PanelState {
-    init(_ board: PhoneBoard?, _ monitor: RondaMonitor, opened: String?) {
-        guard let board else { return }
-        let total = Double(max(board.memory.totalBytes, 1))
-        let (level, text) = switch board.memory.pressure {
-        case .normal: ("normal", "Memória com folga")
-        case .warning: ("warning", "Memória sob pressão")
-        case .critical: ("critical", "Memória no limite")
-        case .unknown: ("unknown", "Memória")
-        }
-        memory = Memory(used: Format.size(board.memory.usedBytes), usage: "\(Format.gigabytes(board.memory.usedBytes)) de \(Int((total / 1_073_741_824).rounded())) GB", share: min(1, Double(board.memory.usedBytes) / total), level: level, text: text)
-        cpu = board.cpuPercent.map(Format.percent)
-        sections = PhoneBoard.Section.allCases.map { section in
-            let bytes = board.bytes(in: section)
-            return Section(id: section.rawValue, size: bytes > 0 ? Format.size(bytes) : nil, share: min(1, Double(bytes) / total), rows: board.items(in: section).map { Row($0, monitor) })
-        }
-        if let item = board.items.first(where: { $0.id == opened }) {
-            open = Open(row: Row(item, monitor), help: item.row.help, parts: monitor.parts(of: item.id).map { Part(id: $0.id, title: $0.title, detail: $0.detail, size: $0.value(.memory)) })
-        }
+    struct Undo: Encodable { var id: UUID; var title: String }
+    struct Activity: Encodable {
+        var kind: String
+        var text: String
+        var question: UUID?
+        var confirm: String?
+        var undo: Undo?
     }
-}
 
-@MainActor private extension PanelState.Row {
-    init(_ item: PhoneBoard.Item, _ monitor: RondaMonitor) {
-        let row = item.row
-        id = row.id
-        title = row.title
-        detail = row.detail + (item.project.flatMap { $0 == row.title ? nil : " · \($0)" } ?? "")
-        size = row.value(.memory)
-        presence = switch row.presence { case .online: "online"; case .paused: "paused"; case .offline: "offline"; case nil: nil }
-        isGrowing = row.isGrowing
-        action = row.action.map { Action(title: $0.title, isFull: $0.isRecommended) }
-        activity = switch monitor.activities[row.id] {
-        // A pergunta aberta no popover é de quem está no Mac.
-        case .confirming(let text): monitor.phoneQuestion(on: row.id).map { Activity(kind: "question", text: text, question: $0) }
-        case .running(let text): Activity(kind: "running", text: text)
-        case .done(let text, let entry): Activity(kind: "done", text: text, undo: entry.flatMap { entry in entry.undo.label.map { Undo(id: entry.id, title: $0 + (entry.undo.opensOnMac ? " no Mac" : "")) } })
-        case .failed(let text): Activity(kind: "failed", text: text.prefix(1).uppercased() + text.dropFirst())
-        case .note(let text): Activity(kind: "note", text: text)
-        case nil: nil
-        }
+    /// Lote numa linha.
+    struct Offer: Encodable {
+        var id: String
+        var title: String
+        var text: String
+        var phase: String
+        var button: String
+        var isFull: Bool
     }
+
+    struct Home: Encodable {
+        struct Memory: Encodable {
+            var used: String
+            /// "41,3 de 48 GB".
+            var usage: String
+            /// De 0 a 1.
+            var share: Double
+            var level: String
+            var text: String
+        }
+        struct Section: Encodable {
+            var id: String
+            var size: String?
+            /// Fatia da memória do Mac, de 0 a 1.
+            var share: Double
+            var rows: [Row]
+        }
+        var memory: Memory
+        var cpu: String?
+        var sweep: Offer?
+        var sections: [Section]
+    }
+
+    struct Choice: Encodable { var id: String; var title: String }
+
+    struct All: Encodable {
+        struct Gauge: Encodable {
+            var id: String
+            var title: String
+            var percent: Double?
+            var value: String
+            var caption: String
+            var status: String
+            var info: String
+            var detail: String?
+            var severity: Double
+            var trend: [Double]
+            var since: String?
+        }
+        struct Group: Encodable {
+            var id: String
+            var title: String
+            var weight: String
+            var notice: String?
+            var isSafe: Bool
+            var presence: String?
+            var hasPending: Bool
+            var tasks: [Offer]
+            var closing: Offer?
+            var rows: [Row]
+            var quiet: [Row]
+            var quietTitle: String
+        }
+        struct List: Encodable {
+            var id: String
+            var title: String
+            var weight: String
+            var note: String?
+            var rows: [Row]
+            var kept: [Row] = []
+        }
+        var gauges: [Gauge]
+        var groupings: [Choice]
+        var orders: [Choice]
+        var sweep: Offer?
+        var cards: [Offer]
+        var groups: [Group]
+        var lists: [List]
+    }
+
+    struct Disk: Encodable {
+        struct Section: Encodable {
+            var id: String
+            var title: String
+            var size: String
+            var notice: String?
+            var note: String
+            var rows: [Row]
+            var aside: [Row]
+            var asideTitle: String
+        }
+        var isReading: Bool
+        var note: String
+        var warning: String?
+        var single: [Row]
+        var sections: [Section]
+    }
+
+    struct Talk: Encodable {
+        struct Rule: Encodable { var title: String; var text: String; var isApplied: Bool; var canUndo: Bool }
+        struct Card: Encodable { var row: Row?; var batch: Offer?; var reason: String? }
+        struct Turn: Encodable {
+            var id: Int
+            var question: String
+            var state: String
+            var text: String
+            var rule: Rule?
+            var cards: [Card] = []
+            /// O que as respostas antigas sugeriram, já sem botão.
+            var past: String?
+            /// "Respondido há 12 min", quando o motivo já pode não valer.
+            var old: String?
+            var provider: String?
+        }
+        var isThinking: Bool
+        var starters: [String]
+        var privacy: String
+        var turns: [Turn]
+    }
+
+    struct More: Encodable {
+        struct Day: Encodable { var share: Double; var isOver: Bool; var date: String; var text: String }
+        struct Metric: Encodable { var note: String; var days: [Day] }
+        struct Entry: Encodable { var id: String; var title: String; var text: String; var state: String; var undo: Undo?; var activity: Activity? }
+        var metric: Metric?
+        /// `nil` quando o arquivo não pôde ser lido.
+        var history: [Entry]?
+        var rules: String
+        var folders: String
+    }
+
+    struct Detail: Encodable {
+        struct Line: Encodable { var title: String; var text: String }
+        struct Story: Encodable { var lines: [Line]; var note: String?; var folder: String?; var branch: String? }
+        struct Tabs: Encodable { var title: String; var note: String?; var rows: [Row] }
+        struct Pieces: Encodable { var title: String; var rows: [Row] }
+        struct Batch: Encodable {
+            struct Step: Encodable { var id: String; var title: String; var detail: String; var state: String; var note: String?; var isIncluded: Bool }
+            var title: String
+            var text: String
+            var phase: String
+            var number: UUID?
+            var button: String
+            var canChoose: Bool
+            var hasRisk: Bool
+            var steps: [Step]
+            var left: [Line]
+        }
+        struct Sheet: Encodable {
+            struct Past: Encodable { var when: String; var lines: [Line]; var isOpen: Bool }
+            struct Place: Encodable { var kind: String; var count: Int; var text: String; var note: String? }
+            struct File: Encodable { var path: String; var numbers: String?; var isInMain: Bool }
+            struct Files: Encodable { var title: String; var count: Int; var files: [File] }
+            struct Account: Encodable { var name: String; var names: [String]; var isKnown: Bool }
+            var commit: String?
+            var title: String
+            var detail: String
+            var path: String
+            var isGone: Bool
+            var isReading: Bool
+            var notice: Line?
+            var past: Past?
+            var count: Int
+            var numbers: String
+            var hasBase: Bool
+            var places: [Place]
+            var commits: [String]
+            var moreCommits: Int
+            var files: [Files]
+            /// Ação principal: `delete`, `trash` ou `take`. `nil` enquanto lê.
+            var main: String?
+            var hasWork: Bool
+            var canDiscard: Bool
+            var canTrash: Bool
+            var trashTitle: String
+            var account: Account
+            /// Linha em que a pergunta e o andamento vivem: a da folha ou a da lista.
+            var row: String
+            var activity: Activity?
+        }
+        struct Rules: Encodable {
+            struct Limit: Encodable { var target: String; var title: String; var detail: String; var hours: Int; var choices: [Hours] }
+            struct Hours: Encodable { var hours: Int; var title: String }
+            struct Project: Encodable { var id: String; var name: String; var isOn: Bool }
+            var note: String
+            var limits: [Limit]
+            var projectsNote: String
+            var projects: [Project]
+        }
+        struct Folder: Encodable { var id: String; var name: String; var text: String; var isRemoved: Bool }
+
+        var id: String
+        var row: Row?
+        var help: String?
+        var footnote: String?
+        var story: Story?
+        var tabs: Tabs?
+        var parts: [Row] = []
+        var pieces: Pieces?
+        var batch: Batch?
+        var sheet: Sheet?
+        var rules: Rules?
+        var folders: [Folder]?
+    }
+
+    /// Da página servida, para o celular se atualizar junto com a Ronda.
+    var version: String
+    var place: Place
+    var freshness: String?
+    var isScanning: Bool
+    var warnings: [String]
+    var isThinking: Bool
+    var home: Home?
+    var all: All?
+    var disk: Disk?
+    var talk: Talk?
+    var more: More?
+    var open: Detail?
 }
 
-/// Pedido do celular. A lista é fechada, e a linha vem pelo id: nunca caminho, pid nem comando.
+/// Pedido do celular. A lista é fechada, e o que ele aponta é procurado no estado do Mac: nunca caminho livre, pid nem comando.
 struct Command: Decodable {
-    enum Kind: String, Decodable { case act, confirm, cancel, undo, open }
+    enum Kind: String, Decodable {
+        case open, refresh
+        case act, trash, confirm, cancel, undo, keep, closeTab, revealFolder
+        case start, step, run
+        case discard, trashSheet, take, account, resume, terminal, reveal
+        case measure
+        case ask, stop, retry, renew, reset, applyRule, undoRule
+        case rule, folder
+    }
 
     /// Repetido pela rede ruim, o pedido não roda duas vezes.
     var id: UUID
     var kind: Kind
+    var place: Place?
     var row: String?
     /// Rótulo do botão que estava na tela.
     var seen: String?
+    /// Pergunta ou conferência de lote que estava na tela.
     var question: UUID?
     var entry: UUID?
+    var step: String?
+    /// Itens marcados no lote, como o celular os mostrava.
+    var steps: [String]?
+    /// Commit em que a worktree estava.
+    var commit: String?
+    var account: String?
+    var text: String?
+    var turn: Int?
+    var hours: Int?
+    var on: Bool?
 }
 
 struct Reply: Encodable, Equatable {

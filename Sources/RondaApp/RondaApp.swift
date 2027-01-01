@@ -27,7 +27,7 @@ struct RondaApp: App {
         let conversation = Conversation(monitor: monitor)
         _monitor = State(initialValue: monitor)
         _conversation = State(initialValue: conversation)
-        let panel = Panel(monitor: monitor)
+        let panel = Panel(monitor: monitor, conversation: conversation)
         _panel = State(initialValue: panel)
         panel.resume()
         radar.start()

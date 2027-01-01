@@ -45,6 +45,10 @@ public struct Batch: Sendable, Equatable, Identifiable {
     public var steps: [Step]
     public var left: [Left] = []
     public var phase = Phase.ready
+    /// Tela que abriu a conferência. As outras continuam vendo o lote só oferecido.
+    public internal(set) var owner = Origin.mac
+    /// Nasce com a conferência. Sem ele, o clique de uma tela confirmaria o que a outra abriu.
+    public internal(set) var number: UUID?
 
     /// Na tarefa cada passo depende do anterior, então não dá para deixar um de fora.
     public var canChoose: Bool { kind != .task }

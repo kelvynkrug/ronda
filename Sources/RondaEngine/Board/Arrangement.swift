@@ -31,7 +31,7 @@ public enum Provider: String, Sendable, CaseIterable {
 
 /// Como o usuário quer ver a lista.
 public struct Arrangement: Sendable, Equatable {
-    public enum Grouping: String, Sendable, CaseIterable {
+    public enum Grouping: String, Codable, Sendable, CaseIterable {
         case project, provider, kind, none
 
         public var title: String {
@@ -44,7 +44,7 @@ public struct Arrangement: Sendable, Equatable {
         }
     }
 
-    public enum Order: String, Sendable, CaseIterable {
+    public enum Order: String, Codable, Sendable, CaseIterable {
         case memory, cpu, disk, idle
 
         public var title: String {

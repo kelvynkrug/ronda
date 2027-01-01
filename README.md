@@ -16,7 +16,7 @@ App de barra de menu para macOS que mostra o que está pesando na máquina e aju
 - Reconhece worktrees que já foram para a main, mesmo com squash, e manda a pasta para a Lixeira.
 - Mostra simuladores, imagens do Docker e cache do npm que ocupam disco.
 - Responde perguntas sobre a máquina pelo Claude ou pelo Codex que você já tem instalado. A IA só sugere: nada acontece sem o seu clique.
-- Abre num iPhone, pela sua rede do Tailscale, para ver e encerrar de longe.
+- Abre inteira num iPhone, pela sua rede do Tailscale: lista, disco, conversa, histórico e regras.
 
 ## Antes de usar
 
@@ -54,9 +54,11 @@ Tudo abaixo é opcional, e o que faltar só desliga a parte que depende dele:
 ## Painel no iPhone
 
 <p align="center">
-  <img src="docs/images/iphone-fechado.png" width="240" alt="O painel num iPhone, com o que dá para soltar sem perder nada">
+  <img src="docs/images/iphone-fechado.png" width="240" alt="O painel num iPhone, com as cinco áreas e o que dá para soltar sem perder nada">
   <img src="docs/images/iphone-aberto.png" width="460" alt="O painel numa tela larga, com a lista de um lado e o detalhe do outro">
 </p>
+
+São cinco áreas: Início, Tudo, Disco, Conversa e Mais, com histórico, regras e pastas. O que abre algo diz "no Mac" no botão. Só no Mac ficam escolher uma pasta nova e dar a permissão para ler as abas do navegador.
 
 Vem desligado. A chave em Ajustes publica um endereço só na sua rede do Tailscale, nunca na internet, e mostra um código para parear um iPhone. O endereço usa HTTPS, então a rede precisa ter os certificados do Tailscale ligados. Com eles, o nome do Mac e o da rede ficam em registros públicos de certificados: se o nome do Mac disser mais do que você quer, troque antes. O desenho e a segurança estão em [docs/plano-painel.md](docs/plano-painel.md).
 

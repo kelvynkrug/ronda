@@ -180,7 +180,7 @@ struct CleaningRulesTests {
         empty.projects = []
         reopened.present(empty)
         #expect(reopened.ruleProjects.contains { $0.id == "/a" && $0.name == "A" })
-        reopened.use(CleaningRules())
+        for change in [RuleChange.sessions(hours: 24), .stacks(hours: 24), spare(false)] { reopened.change(change) }
         #expect(RondaMonitor(defaults: defaults).rules == CleaningRules())
         defaults.set(Data("inválido".utf8), forKey: "regras")
         #expect(RondaMonitor(defaults: defaults).rules == CleaningRules())

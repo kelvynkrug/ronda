@@ -27,14 +27,14 @@ struct HistoryView: View {
 
     @ViewBuilder private func row(_ entry: HistoryEntry) -> some View {
         let id = RondaMonitor.historyRow(entry)
-        if let activity = monitor.activities[id] {
+        if let activity = monitor.activity(id) {
             ActivityRow(activity: activity, icon: entry.icon, title: entry.title, confirmTitle: "", confirm: {}, dismiss: { monitor.dismiss(id) }, undo: { _ in })
         } else {
             HStack(spacing: 10) {
                 RowIcon(name: entry.icon, color: entry.state == .failed ? Theme.coral : Theme.mudo)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(entry.title).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                    Text(detail(entry)).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Text(entry.line(at: Date())).font(.system(size: 11.5)).foregroundStyle(Theme.mudo).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, 6)
                 Spacer(minLength: 4)
@@ -47,17 +47,7 @@ struct HistoryView: View {
             .padding(.horizontal, 8)
             .frame(minHeight: 44)
             .opacity(entry.state == .undone ? 0.7 : 1)
-            .hint("\(entry.title)\n\(detail(entry))\n\(entry.date.formatted(date: .abbreviated, time: .shortened))")
-        }
-    }
-
-    private func detail(_ entry: HistoryEntry) -> String {
-        let when = ["há " + Format.elapsed(from: entry.date, to: Date()), entry.project, entry.isRemote == true ? "pelo iPhone" : nil].compactMap(\.self).joined(separator: " · ")
-        return switch entry.state {
-        case .undone: "\(when) · desfeita"
-        case .failed: "\(when) · falhou: \(entry.detail)"
-        case .running: "\(when) · em andamento"
-        case .done: "\(when) · \(entry.detail)"
+            .hint("\(entry.title)\n\(entry.line(at: Date()))\n\(entry.date.formatted(date: .abbreviated, time: .shortened))")
         }
     }
 }

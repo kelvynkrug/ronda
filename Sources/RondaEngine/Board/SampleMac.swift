@@ -44,5 +44,31 @@ enum SampleMac {
         (snapshot.load.diskTotalBytes, snapshot.load.diskFreeBytes) = (gb(926), gb(212))
         return snapshot
     }
+
+    /// Com um pouco de tudo o que a lista mostra. `worktree` é uma pasta de verdade, para a folha ter o que ler.
+    static func complete(worktree: String, repository: String) -> Snapshot {
+        var snapshot = snapshot(hasWorktrees: true)
+        let now = snapshot.generatedAt
+        (snapshot.projects[0].worktrees[1].path, snapshot.projects[0].worktrees[1].repository) = (worktree, repository)
+        snapshot.orphans = [Orphan(pid: 930_001, name: "vite", cwd: "/Users/eu/loja", startedAt: now - 3 * 86_400, memoryBytes: 410 << 20), Orphan(pid: 930_002, name: "watchman", cwd: nil, startedAt: now - 9 * 86_400, memoryBytes: 88 << 20)]
+        snapshot.repeatedCommands = [RepeatedCommand(name: "playwright-mcp", copies: 4, memoryBytes: 610 << 20, sessionPids: [910_001, 910_002, 910_003, 910_004], pids: [940_001, 940_002, 940_003, 940_004])]
+        snapshot.ports = [PortUse(port: 5173, pid: 930_001, name: "vite", path: "/usr/local/bin/node", isLocalOnly: true, owner: nil), PortUse(port: 54322, pid: 940_010, name: "db", path: "", isLocalOnly: false, owner: "stack|loja-social", isDocker: true)]
+        return snapshot
+    }
+
+    static var disk: [DiskInventory.Source: [DiskItem]] {
+        func item(_ kind: DiskItem.Kind, _ name: String, _ version: String?, _ gigabytes: Double, days: Double, projects: [String] = []) -> DiskItem {
+            var item = DiskItem(kind: kind, name: name, version: version, bytes: UInt64(gigabytes * 1_073_741_824), date: Date() - days * 86_400)
+            item.demand.projects = projects
+            return item
+        }
+        return [
+            .simulators: [item(.simulator(udid: "A1"), "iPhone 17 Pro", "iOS 26.2", 7.4, days: 41), item(.simulator(udid: "A2"), "iPad Air", "iOS 26.2", 3.1, days: 88), item(.simulator(udid: "A3"), "iPhone SE", "iOS 18.4", 2.2, days: 2)],
+            .images: [item(.image(id: "i1", references: ["postgres:16"]), "postgres", "16", 0.6, days: 30, projects: ["loja"]), item(.image(id: "i2", references: ["node:20"]), "node", "20", 1.6, days: 120), item(.image(id: "i3", references: ["redis:7"]), "redis", "7", 0.2, days: 64)],
+            .npm: [item(.npmCache(path: "/Users/eu/.npm/_cacache"), "Cache do npm", nil, 2.8, days: 1)],
+            .runtimes: [item(.runtime(id: "r1"), "iOS 18.4", nil, 7.1, days: 200), item(.runtime(id: "r2"), "iOS 26.2", nil, 8.3, days: 50)],
+            .trash: [item(.trash(path: "/Users/eu/.Trash"), "Lixeira", nil, 5.9, days: 1)],
+        ]
+    }
 }
 #endif

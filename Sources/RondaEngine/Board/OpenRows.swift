@@ -27,7 +27,7 @@ extension RondaMonitor {
     }
 }
 
-/// Linhas abertas e o que se lê para elas. Vale enquanto o popover está na tela: o id leva o pid, que não serve para guardar.
+/// Linhas abertas numa tela e o que se lê para elas. Vale enquanto ela está à vista: o id leva o pid, que não serve para guardar.
 @MainActor @Observable final class OpenRows {
     private(set) var ids: Set<String> = []
     /// Do que se tratava cada sessão aberta e as abas de cada navegador aberto. Só para a tela.
@@ -38,6 +38,12 @@ extension RondaMonitor {
 
     func toggle(_ id: String) {
         if ids.remove(id) != nil { (stories[id], tabs[id]) = (nil, nil) } else { ids.insert(id) }
+    }
+
+    func open(_ wanted: Set<String>) {
+        guard wanted != ids else { return }
+        (stories, tabs) = (stories.filter { wanted.contains($0.key) }, tabs.filter { wanted.contains($0.key) })
+        ids = wanted
     }
 
     func closeAll() { (ids, stories, tabs) = ([], [:], [:]) }

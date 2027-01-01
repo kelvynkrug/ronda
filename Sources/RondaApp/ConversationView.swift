@@ -40,8 +40,6 @@ struct ConversationView: View {
         .onDisappear { conversation.isShown = false }
     }
 
-    private static let starters = ["O que está pesando agora?", "O que posso encerrar sem perder nada?", "Por que a memória está assim?"]
-
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
@@ -50,10 +48,10 @@ struct ConversationView: View {
                     .font(.system(size: 12.5)).foregroundStyle(Theme.mudo).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Self.starters, id: \.self) { StarterButton(title: $0, ask: conversation.ask) }
+                ForEach(Conversation.starters, id: \.self) { StarterButton(title: $0, ask: conversation.ask) }
             }
             Label {
-                Text("Vão para o Claude, na sua conta padrão, os nomes de projetos, sessões, branches, stacks, apps e processos, com peso e estado. Se ele não responder, vão para o Codex. Código, arquivos e o que foi dito nas sessões ficam no Mac.")
+                Text(Conversation.privacy)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: { Image(systemName: "lock") }
                 .font(.system(size: 11)).foregroundStyle(Theme.mudo)
@@ -103,10 +101,10 @@ private struct TurnView: View {
             case .answered(let text, let suggestions, let provider):
                 // Redesenha com o passar do tempo, para o motivo vencer com a conversa aberta.
                 TimelineView(.periodic(from: .now, by: 30)) { clock in
-                    VStack(alignment: .leading, spacing: 10) { answer(text, suggestions, provider, isOld: turn.answeredAt.map { clock.date.timeIntervalSince($0) > 600 } ?? false) }
+                    VStack(alignment: .leading, spacing: 10) { answer(text, suggestions, provider, isOld: turn.isOld(at: clock.date)) }
                 }
             case .failed(let message): retry(message, Theme.coral)
-            case .stopped: retry("Você parou esta pergunta.", Theme.mudo)
+            case .stopped: retry(Conversation.stopped, Theme.mudo)
             }
         }
         .onChange(of: turn.state) {
@@ -120,13 +118,12 @@ private struct TurnView: View {
     private func thinking(_ provider: Provider) -> some View {
         HStack(spacing: 9) {
             SpinningRadar(size: 18)
-            Text(provider == .codex ? "O Claude não respondeu. Perguntando ao Codex…" : "Dando uma volta pela máquina…")
+            Text(Conversation.thinking(provider))
                 .font(.system(size: 12.5)).foregroundStyle(Theme.mudo)
         }
         .frame(height: 24)
     }
 
-    /// `isOld`: depois de dez minutos a máquina já é outra, e o motivo da IA pode não valer mais.
     @ViewBuilder private func answer(_ text: String, _ suggestions: [Conversation.Suggestion], _ provider: Provider, isOld: Bool) -> some View {
         // Texto puro: nada do que a IA escreve vira link.
         Text(verbatim: text).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -147,7 +144,7 @@ private struct TurnView: View {
                 Button("Atualizar") { conversation.refresh() }.buttonStyle(ActionButtonStyle(kind: .plain)).hint("Faz a mesma pergunta com o estado de agora")
             }
         }
-        if provider == .codex { Text("Respondido pelo Codex").font(.system(size: 11)).foregroundStyle(Theme.mudo) }
+        if provider == .codex { Text(Conversation.fromCodex).font(.system(size: 11)).foregroundStyle(Theme.mudo) }
     }
 
     private func retry(_ message: String, _ color: Color) -> some View {
@@ -173,8 +170,8 @@ private struct SuggestionCard: View {
                 if let row = monitor.row(suggestion.id) {
                     ActionRow(monitor: monitor, row: row, value: row.value(row.isDisk ? .disk : .memory), share: nil)
                     if row.opens, monitor.isOpen(row) { RowParts(monitor: monitor, board: nil, row: row) }
-                    if monitor.activities[row.id] == nil, isFresh, !suggestion.reason.isEmpty, row.action?.title.lowercased() == suggestion.action { reason }
-                } else if let activity = monitor.activities[suggestion.id], !activity.isQuestion {
+                    if monitor.activity(row.id) == nil, isFresh, !suggestion.reason.isEmpty, row.action?.title.lowercased() == suggestion.action { reason }
+                } else if let activity = monitor.activity(suggestion.id), !activity.isQuestion {
                     ActivityRow(
                         activity: activity, icon: "checkmark", title: suggestion.title, confirmTitle: "", confirm: {}, dismiss: { monitor.dismiss(suggestion.id) },
                         undo: { monitor.undo($0, on: suggestion.id) }
@@ -203,7 +200,7 @@ private struct SuggestionCard: View {
         let (symbol, color, text): (String, Color, String) = switch monitor.ending(of: suggestion.id) {
         case .done(let text): ("checkmark", Theme.menta, text)
         case .failed(let text): ("exclamationmark", Theme.coral, text)
-        default: entry.map { ("checkmark", Theme.menta, $0.detail) } ?? ("minus", Theme.mudo, "Não está mais disponível")
+        default: entry.map { ("checkmark", Theme.menta, $0.detail) } ?? ("minus", Theme.mudo, Conversation.gone)
         }
         return HStack(spacing: 10) {
             RowIcon(name: symbol, color: color)

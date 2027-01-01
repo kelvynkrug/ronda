@@ -201,6 +201,25 @@ private struct FakeTailscale {
             try await ask("/command", owner + page + ["Authorization: Bearer \(secret)"], body: #"{"id":"\#(id)",\#(fields)}"#).body
         }
 
+        /// Vai até o lugar, como o celular faz, e devolve o que ele mostra lá. Só o que foi mostrado aceita comando.
+        @discardableResult func look(_ secret: String, _ tab: String, _ open: String..., grouping: String = "project", order: String = "memory") async throws -> [String: Any] {
+            let place: [String: Any] = ["tab": tab, "open": open, "grouping": grouping, "order": order]
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: place), as: UTF8.self)
+            #expect(try await command(secret, #""kind":"open","place":\#(text)"#) == #"{"ok":true}"#)
+            return try await screen(secret)
+        }
+
+        func screen(_ secret: String) async throws -> [String: Any] {
+            let body = try await ask("/stream", owner + ["Authorization: Bearer \(secret)"], seconds: 1).body
+            let last = try #require(body.split(separator: "\n").last { $0.hasPrefix("{") })
+            return try #require(JSONSerialization.jsonObject(with: Data(last.utf8)) as? [String: Any])
+        }
+
+        func settled(_ id: String) async throws -> RondaMonitor.Activity? {
+            for _ in 0..<100 where monitor.activities[id]?.isBusy == true { try await Task.sleep(for: .milliseconds(50)) }
+            return monitor.activities[id]
+        }
+
         func end() async {
             panel.turn(on: false)
             await panel.settle()
@@ -209,12 +228,24 @@ private struct FakeTailscale {
         }
     }
 
-    private func setup(port: UInt16 = 0) async throws -> Setup {
+    /// Responde na hora, apontando a stack solta e uma regra.
+    static func sampleConversation() -> Conversation {
+        Conversation(read: { SampleMac.snapshot() }) { inquiry, _ in
+            try? await Task.sleep(for: .milliseconds(400))
+            let name = inquiry.brief.items.first { $0.name == "padaria" }?.id ?? ""
+            return (RawReply(text: "A stack padaria está parada há 41 horas e nenhuma sessão usa o projeto. Pará-la devolve 1,2 GB.", actions: [.init(item: name, reason: "Parada há 41 horas, sem sessão no projeto.")], rule: .init(target: "stacks", hours: 8, project: "", suggest: true)), .claude)
+        }
+    }
+
+    private func setup(port: UInt16 = 0, showing sample: Snapshot = SampleMac.snapshot()) async throws -> Setup {
         let docker = try FakeDocker(["c1"]), tailscale = try FakeTailscale(), defaults = try testDefaults(), data = docker.folder.appendingPathComponent("dados")
         let monitor = RondaMonitor(builder: SnapshotBuilder(roots: [docker.folder.path + "/nada"], shell: docker.actions.shell), defaults: defaults, history: History(directory: data))
-        monitor.present(SampleMac.snapshot())
+        monitor.useSampleDisk()
+        monitor.accountFolders = { ["/Users/eu/.claude", "/Users/eu/.claude-trabalho"] }
+        monitor.readPast = { _ in nil }
+        monitor.present(sample)
         let web = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/RondaPanel/Web").standardizedFileURL
-        let panel = Panel(monitor: monitor, directory: data, defaults: defaults, tailnet: tailscale.tailnet, web: web, port: port)
+        let panel = Panel(monitor: monitor, conversation: Self.sampleConversation(), directory: data, defaults: defaults, tailnet: tailscale.tailnet, web: web, port: port)
         panel.turn(on: true)
         await panel.settle()
         #expect(panel.phase == .on(URL(string: "https://mac.exemplo.ts.net:8445")!))
@@ -223,7 +254,7 @@ private struct FakeTailscale {
 
     @Test func nothingAnswersWithoutPairing() async throws {
         let s = try await setup()
-        let state = #"{"id":"\#(UUID())","kind":"open"}"#
+        let state = #"{"id":"\#(UUID())","kind":"refresh"}"#
         #expect(try await s.ask("/stream", s.owner).status == 401)
         #expect(try await s.ask("/stream", s.owner + ["Authorization: Bearer x"]).status == 401)
         #expect(try await s.ask("/command", s.owner + s.page, body: state).status == 401)
@@ -283,8 +314,8 @@ private struct FakeTailscale {
         let body = try await reading.body
         #expect(Date().timeIntervalSince(started) < 3)
         let first = try #require(body.split(separator: "\n").first)
-        struct Screen: Decodable { struct Section: Decodable { struct Row: Decodable { var title: String }; var id: String; var rows: [Row] }; var sections: [Section] }
-        let screen = try JSONDecoder().decode(Screen.self, from: Data(first.utf8))
+        struct Screen: Decodable { struct Section: Decodable { struct Row: Decodable { var title: String }; var id: String; var rows: [Row] }; struct Home: Decodable { var sections: [Section] }; var home: Home }
+        let screen = try JSONDecoder().decode(Screen.self, from: Data(first.utf8)).home
         #expect(screen.sections.map(\.id) == ["safe", "watch", "busy"] && screen.sections[0].rows.map(\.title).contains("padaria"))
         #expect(try await s.ask("/stream", s.owner + ["Authorization: Bearer \(secret)"]).status == 401)
         await s.end()
@@ -292,6 +323,9 @@ private struct FakeTailscale {
 
     @Test func commandsActOnceAndOnlyOnWhatIsShown() async throws {
         let s = try await setup(), secret = try await s.pair(), id = "stack|padaria"
+        // Antes de o celular ver a tela, nem o que existe aceita comando.
+        #expect(try await s.command(secret, #""kind":"act","row":"\#(id)""#).contains("mudou"))
+        try await s.look(secret, "home")
         #expect(try await s.command(secret, #""kind":"act","row":"stack|outra""#).contains("mudou"))
         #expect(try await s.command(secret, #""kind":"act","row":"worktree|/p""#).contains("mudou"))
         #expect(try await s.command(secret, #""kind":"act","row":"\#(id)""#) == #"{"ok":true}"#)
@@ -310,6 +344,55 @@ private struct FakeTailscale {
         #expect(try await s.command(secret, #""kind":"undo","row":"\#(id)","entry":"\#(entry.id)""#) == #"{"ok":true}"#)
         for _ in 0..<100 where s.monitor.activities[id]?.isBusy == true { try await Task.sleep(for: .milliseconds(50)) }
         #expect(s.docker.up == ["c1"])
+        await s.end()
+    }
+
+    /// O "Ok" e o "Cancelar" do celular podem chegar depois de alguém perguntar no Mac pela mesma linha.
+    @Test func lateOkKeepsTheQuestionOpenOnTheMac() async throws {
+        let s = try await setup(), secret = try await s.pair(), id = "disk|simulator|A1"
+        try await s.look(secret, "disk")
+        s.monitor.act(on: id)
+        #expect(s.monitor.activity(id)?.isQuestion == true && s.monitor.activity(id, on: .phone) == nil)
+        #expect(try await s.command(secret, #""kind":"cancel","row":"\#(id)""#).contains("mudou"))
+        #expect(try await s.command(secret, #""kind":"cancel","row":"\#(id)","question":"\#(UUID())""#).contains("mudou"))
+        #expect(s.monitor.activity(id)?.isQuestion == true)
+        await s.end()
+    }
+
+    /// Os botões do celular ficam travados até o retrato do lugar pedido chegar, e ele pode ser igual ao anterior.
+    @Test func everyVisitBringsTheScreenBack() async throws {
+        let s = try await setup(), secret = try await s.pair(), visit = #""kind":"open","place":{"tab":"more","open":[],"grouping":"project","order":"memory"}"#
+        try await s.look(secret, "more")
+        func screens(_ visits: Int) async throws -> Int {
+            async let reading = s.ask("/stream", s.owner + ["Authorization: Bearer \(secret)"], seconds: 3)
+            try await Task.sleep(for: .milliseconds(900))
+            for _ in 0..<visits { _ = try await s.command(secret, visit); try await Task.sleep(for: .milliseconds(500)) }
+            return try await reading.body.split(separator: "\n").filter { $0.hasPrefix("{") }.count
+        }
+        let quiet = try await screens(0)
+        #expect(try await screens(2) >= quiet + 2)
+        await s.end()
+    }
+
+    /// Fechar aba e apagar pasta nunca agem no primeiro toque.
+    @Test func tabsAndFoldersAlwaysAsk() async throws {
+        let app = MachineApp(pid: 920_009, name: "Chrome", path: "/Applications/Chrome.app", bundleId: "com.google.Chrome", startedAt: Date(), memoryBytes: 500 << 20, processCount: 2, canQuit: true), browser = Board.rowId(app)
+        var sample = SampleMac.complete(worktree: "/Users/eu/worktrees/fix/frete-gratis", repository: "/Users/eu/loja")
+        sample.apps = [app]
+        sample.inside[browser] = [ProcessItem(pid: 920_010, startedAt: Date(), path: "/Chrome/Helper", name: "Página", note: "", memoryBytes: 100, pids: [920_010], owner: browser, root: app.pid, fate: .ends("Encerrar?"), isPage: true)]
+        let s = try await setup(showing: sample), secret = try await s.pair()
+        let script = s.docker.folder.appendingPathComponent("osascript"), log = s.docker.folder.appendingPathComponent("fechou")
+        try Data("#!/bin/sh\n[ $# -eq 6 ] && touch '\(log.path)'\necho '{\"tabs\":[{\"id\":\"7\",\"title\":\"Cardápio\",\"url\":\"https://padaria.example\"}],\"hidden\":0}'\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        s.monitor.useSampleTabs(script.path) { _ in .granted }
+        try await s.look(secret, "all", browser)
+        let tabs = try #require((try await s.screen(secret)["open"] as? [String: Any])?["tabs"] as? [String: Any]), row = try #require((tabs["rows"] as? [[String: Any]])?.first?["id"] as? String)
+        #expect(try await s.command(secret, #""kind":"closeTab","row":"\#(row)""#) == #"{"ok":true}"#)
+        #expect(s.monitor.phoneQuestion(on: row) != nil && !FileManager.default.fileExists(atPath: log.path))
+        let folder = "worktree|/Users/eu/worktrees/fix/frete-gratis"
+        #expect(try await s.command(secret, #""kind":"trash","row":"\#(folder)""#) == #"{"ok":true}"#)
+        // Com arquivos por salvar ele só explica, sem oferecer o apagar.
+        switch s.monitor.activity(folder, on: .phone) { case .confirming, .note: break; case let other: Issue.record("agiu sem perguntar: \(String(describing: other))") }
         await s.end()
     }
 
@@ -334,10 +417,154 @@ private struct FakeTailscale {
     /// Botão cheio age num toque, com o rótulo visto vindo pelo pedido.
     @Test func fullButtonActsThroughTheServer() async throws {
         let s = try await setup(), secret = try await s.pair(), id = "stack|padaria"
+        try await s.look(secret, "home")
         #expect(try await s.command(secret, #""kind":"act","row":"\#(id)","seen":"Parar""#) == #"{"ok":true}"#)
         #expect(s.monitor.phoneQuestion(on: id) == nil)
         for _ in 0..<100 where s.monitor.activities[id]?.isBusy == true { try await Task.sleep(for: .milliseconds(50)) }
         #expect(s.docker.up.isEmpty)
+        await s.end()
+    }
+
+    /// Cada aba manda só o que é dela, e nada do que não aparece na tela.
+    @Test func eachTabCarriesOnlyItsOwnScreen() async throws {
+        let s = try await setup(showing: SampleMac.complete(worktree: "/Users/eu/worktrees/fix/frete-gratis", repository: "/Users/eu/loja")), secret = try await s.pair()
+        let tabs = ["home", "all", "disk", "talk", "more"]
+        let session = try #require(s.monitor.phoneBoard()?.items.first { $0.row.title == "Revisar financeiro" }).id, sheet = "worktree|/Users/eu/worktrees/fix/frete-gratis"
+        for (tab, open) in tabs.map({ ($0, [String]()) }) + [("home", [session]), ("all", [sheet])] {
+            let screen = open.isEmpty ? try await s.look(secret, tab) : try await s.look(secret, tab, open[0])
+            #expect(tabs.filter { screen[$0] != nil } == [tab] && (screen["open"] != nil) == !open.isEmpty)
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: screen, options: .withoutEscapingSlashes), as: UTF8.self)
+            for hidden in ["s910001", "/Users/eu/.claude", "configDir", "sessionId"] { #expect(!text.contains(hidden), "\(hidden) em \(tab)") }
+        }
+        let all = try #require(try await s.look(secret, "all", grouping: "none", order: "cpu")["all"] as? [String: Any])
+        #expect((all["lists"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["esquecido", "repetidos", "portas", "orfaos"])
+        #expect((all["gauges"] as? [Any])?.count == 4 && (all["groups"] as? [Any])?.count == 1)
+        // A escolha do celular não mexe na do Mac.
+        #expect(s.monitor.arrangement == Arrangement())
+        await s.end()
+    }
+
+    @Test func batchRunsOnlyAsThePhoneShowedIt() async throws {
+        let s = try await setup(), secret = try await s.pair(), id = Batch.sweepId
+        try await s.look(secret, "home")
+        #expect(try await s.command(secret, #""kind":"start","row":"\#(id)""#) == #"{"ok":true}"#)
+        func batch() -> Batch? { s.monitor.phoneList(Arrangement(), after: nil)?.batch(id) }
+        // A conferência é do celular: o popover não a mostra nem a confirma.
+        let asked = try #require(batch()), number = try #require(asked.number)
+        #expect(asked.owner == .phone && s.monitor.board?.sweep?.phase == .ready)
+        s.monitor.confirm(try #require(s.monitor.board?.sweep))
+        #expect(batch()?.phase == .confirming && s.docker.up == ["c1"])
+        try await s.look(secret, "home", id)
+        for step in asked.steps where step.id != "stack|padaria" {
+            let off = #""kind":"step","row":"\#(id)","question":"\#(number)","step":"\#(step.id)","on":false"#
+            #expect(try await s.command(secret, off) == #"{"ok":true}"#)
+            // Pedido de novo, ele continua desmarcado.
+            #expect(try await s.command(secret, off) == #"{"ok":true}"#)
+        }
+        let all = asked.steps.map { #""\#($0.id)""# }.joined(separator: ",")
+        #expect(try await s.command(secret, #""kind":"run","row":"\#(id)","question":"\#(number)","steps":[\#(all)]"#).contains("mudou"))
+        #expect(try await s.command(secret, #""kind":"run","row":"\#(id)","question":"\#(UUID())","steps":["stack|padaria"]"#).contains("mudou"))
+        #expect(s.docker.up == ["c1"])
+        #expect(try await s.command(secret, #""kind":"run","row":"\#(id)","question":"\#(number)","steps":["stack|padaria"]"#) == #"{"ok":true}"#)
+        for _ in 0..<100 where !s.docker.up.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(s.docker.up.isEmpty)
+        for _ in 0..<100 where s.monitor.history?.first?.state != .done { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(s.monitor.history?.count == 1 && s.monitor.history?.first?.isRemote == true)
+        await s.end()
+    }
+
+    /// A folha age sobre a pasta, então leva o commit e a conta que estavam na tela.
+    @Test func sheetActsOnTheWorktreeThatWasSeen() async throws {
+        let sandbox = try await GitSandbox()
+        try sandbox.write("novo.txt", "x\n", in: sandbox.worktree)
+        var sample = SampleMac.complete(worktree: sandbox.worktree, repository: sandbox.repo)
+        let head = try await sandbox.git("rev-parse", "HEAD", in: sandbox.worktree)
+        sample.projects[0].worktrees[1].head = head
+        sample.projects[0].worktrees[1].branch = sandbox.branch
+        let s = try await setup(showing: sample), secret = try await s.pair(), id = "worktree|" + sandbox.worktree, sheet = "folha|" + sandbox.worktree
+        try await s.look(secret, "all", id)
+        for _ in 0..<60 where s.monitor.review(on: .phone)?.reading == .loading { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(s.monitor.review == nil)
+        let seen = try #require((try await s.screen(secret)["open"] as? [String: Any])?["sheet"] as? [String: Any])
+        #expect(seen["count"] as? Int == 1 && seen["commit"] as? String == head && (seen["account"] as? [String: Any])?["names"] as? [String] == ["padrão", "trabalho"])
+        let base = #""row":"\#(id)","commit":"\#(head)""#
+        #expect(try await s.command(secret, #""kind":"discard","row":"\#(id)","commit":"outro""#).contains("mudou"))
+        #expect(try await s.command(secret, #""kind":"take",\#(base),"account":"trabalho""#).contains("mudou"))
+        #expect(try await s.command(secret, #""kind":"account",\#(base),"account":"/Users/eu/.claude""#).contains("mudou"))
+        #expect(try await s.command(secret, #""kind":"discard",\#(base)"#) == #"{"ok":true}"#)
+        #expect(s.monitor.activity(sheet) == nil)
+        try await s.look(secret, "all", id)
+        let question = try #require(s.monitor.phoneQuestion(on: sheet))
+        #expect(try await s.command(secret, #""kind":"confirm","row":"\#(sheet)","question":"\#(question)""#) == #"{"ok":true}"#)
+        guard case .done(_, let entry?) = try await s.settled(sheet) else { Issue.record("não descartou"); return }
+        #expect(!FileManager.default.fileExists(atPath: sandbox.worktree + "/novo.txt") && entry.isRemote == true)
+        #expect(try await s.command(secret, #""kind":"undo","row":"\#(sheet)","entry":"\#(entry.id)""#) == #"{"ok":true}"#)
+        _ = try await s.settled(sheet)
+        #expect(FileManager.default.fileExists(atPath: sandbox.worktree + "/novo.txt"))
+        await s.end()
+    }
+
+    @Test func conversationPointsAndOnlyTheCardActs() async throws {
+        let s = try await setup(), secret = try await s.pair(), id = "stack|padaria"
+        try await s.look(secret, "talk")
+        #expect(try await s.command(secret, #""kind":"ask","text":"  ""#).contains("mudou"))
+        #expect(try await s.command(secret, #""kind":"ask","text":"o que dá para parar?""#) == #"{"ok":true}"#)
+        #expect(try await s.command(secret, #""kind":"ask","text":"e agora?""#).contains("ainda está respondendo"))
+        var turn: [String: Any] = [:]
+        for _ in 0..<5 {
+            turn = ((try await s.screen(secret)["talk"] as? [String: Any])?["turns"] as? [[String: Any]])?.last ?? [:]
+            if turn["state"] as? String == "answered" { break }
+        }
+        let number = try #require(turn["id"] as? Int), card = try #require((turn["cards"] as? [[String: Any]])?.first?["row"] as? [String: Any])
+        #expect(card["id"] as? String == id && turn["rule"] != nil)
+        // A regra proposta só vale depois do toque, e volta ao que era.
+        #expect(s.monitor.rules.stackHours == 24)
+        #expect(try await s.command(secret, #""kind":"applyRule","turn":\#(number + 1)"#).contains("mudou"))
+        #expect(try await s.command(secret, #""kind":"applyRule","turn":\#(number)"#) == #"{"ok":true}"#)
+        #expect(s.monitor.rules.stackHours == 8)
+        #expect(try await s.command(secret, #""kind":"undoRule","turn":\#(number)"#) == #"{"ok":true}"#)
+        #expect(s.monitor.rules.stackHours == 24)
+        #expect(try await s.command(secret, #""kind":"undoRule","turn":\#(number)"#).contains("mudou"))
+        #expect(s.docker.up == ["c1"])
+        #expect(try await s.command(secret, #""kind":"act","row":"\#(id)""#) == #"{"ok":true}"#)
+        #expect(s.monitor.phoneQuestion(on: id) != nil)
+        await s.end()
+    }
+
+    /// Nada vem livre do celular: prazo, projeto e pasta têm de ser os que o Mac ofereceu.
+    @Test func rulesAndFoldersTakeOnlyWhatTheMacOffers() async throws {
+        let s = try await setup(), secret = try await s.pair()
+        let folders = try #require((try await s.look(secret, "more", "pastas")["open"] as? [String: Any])?["folders"] as? [[String: Any]])
+        #expect(folders.count == s.monitor.folders.count)
+        for bad in [#""kind":"rule","row":"sessions","hours":5"#, #""kind":"rule","row":"outra","hours":4"#, #""kind":"rule","row":"/nao/existe","on":false"#, #""kind":"folder","row":"/etc","on":true"#, #""kind":"folder","row":"/etc","on":false"#] {
+            #expect(try await s.command(secret, bad).contains("mudou"), "aceitou \(bad)")
+        }
+        #expect(s.monitor.rules == CleaningRules())
+        #expect(try await s.command(secret, #""kind":"rule","row":"sessions","hours":4"#) == #"{"ok":true}"#)
+        #expect(try await s.command(secret, #""kind":"rule","row":"/Users/eu/loja","on":false"#) == #"{"ok":true}"#)
+        #expect(s.monitor.rules.sessionHours == 4 && s.monitor.rules.spared == ["/Users/eu/loja": "loja"])
+        // Escolhida no Mac, ela sai da lista ao ser tirada, e mesmo assim o celular consegue devolvê-la.
+        let path = s.docker.folder.appendingPathComponent("projetos").path
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try s.monitor.addFolder(path)
+        let kept = try #require(s.monitor.folders.first { $0.path.hasSuffix("/projetos") }).path
+        #expect(try await s.command(secret, #""kind":"folder","row":"\#(kept)","on":false"#) == #"{"ok":true}"#)
+        #expect(!s.monitor.folders.contains { $0.path == kept && $0.state != .removed })
+        #expect(try await s.command(secret, #""kind":"folder","row":"\#(kept)","on":true"#) == #"{"ok":true}"#)
+        #expect(s.monitor.folders.contains { $0.path == kept && $0.state != .removed })
+        await s.end()
+    }
+
+    @Test func diskAlwaysAsks() async throws {
+        let s = try await setup(), secret = try await s.pair()
+        try await s.look(secret, "disk")
+        for id in ["disk|simulator|A1", "disk|image|i2"] {
+            #expect(try await s.command(secret, #""kind":"act","row":"\#(id)","seen":"Apagar""#) == #"{"ok":true}"#)
+            #expect(s.monitor.phoneQuestion(on: id) != nil, "não perguntou por \(id)")
+        }
+        // Fora da aba, o item sai da tela e o comando deixa de valer.
+        try await s.look(secret, "more")
+        #expect(try await s.command(secret, #""kind":"act","row":"disk|simulator|A1""#).contains("mudou"))
         await s.end()
     }
 
@@ -366,7 +593,32 @@ private struct FakeTailscale {
     /// Só para as capturas: deixa o painel no ar com dados inventados, no máximo pelo tempo pedido.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["RONDA_PAINEL_AMOSTRA"] != nil)) func servesSampleForCaptures() async throws {
         let seconds = Double(ProcessInfo.processInfo.environment["RONDA_PAINEL_AMOSTRA"] ?? "") ?? 60
-        let s = try await setup(port: 47399)
+        let sandbox = try await GitSandbox()
+        for n in 1...11 { try sandbox.write("Sources/Carrinho/Etapas/Frete/calculo-do-frete-gratis-\(n).swift", "let n = \(n)\n", in: sandbox.worktree) }
+        try sandbox.write("f.txt", "a\nc\n", in: sandbox.worktree)
+        try await sandbox.git("add", "f.txt", in: sandbox.worktree)
+        try await sandbox.commitAll("feat: calcula o frete pelo peso", in: sandbox.worktree)
+        try sandbox.write("Sources/Carrinho/Etapas/Frete/regras-por-estado.swift", "let estados = 27\n", in: sandbox.worktree)
+        try sandbox.write("f.txt", "a\nb\nd\n", in: sandbox.worktree)
+        var sample = SampleMac.complete(worktree: sandbox.worktree, repository: sandbox.repo)
+        sample.projects[0].worktrees[1].head = try await sandbox.git("rev-parse", "HEAD", in: sandbox.worktree)
+        let s = try await setup(port: UInt16(ProcessInfo.processInfo.environment["RONDA_PAINEL_PORTA"] ?? "") ?? 47399, showing: sample), now = Date()
+        let story = SessionStory(subject: "Frete grátis acima de R$ 200", request: "falta a regra por estado, e confere se o cupom soma com ela", reply: "A regra por estado entrou. Falta decidir se o cupom vale junto com o frete grátis.", branch: "fix/frete-gratis")
+        s.monitor.readConversation = { _ in story }
+        s.monitor.readPast = { _ in PastConversation(story: story, date: now - 6 * 86_400, ticket: try! JSONDecoder().decode(SessionTicket.self, from: Data(#"{"sessionId":"x","cwd":"","configDir":""}"#.utf8))) }
+        let data = s.docker.folder.appendingPathComponent("dados"), history = History(directory: data)
+        for (title, detail, state, hours) in [("feat/cupom", "Worktree na Lixeira, 900 MB", HistoryEntry.State.done, 30.0), ("padaria", "Stack parada, 1,2 GB", .done, 9), ("Revisar banner", "Sessão encerrada, 800 MB", .undone, 2)] {
+            var entry = HistoryEntry(title: title, detail: detail, undo: title == "padaria" ? .startStack(containers: ["c1"]) : .none)
+            (entry.state, entry.date) = (state, now - hours * 3600)
+            try await history.add(entry)
+        }
+        let calendar = Calendar.current, days = [6, 5, 7, 4, 3, 5, 2, 3, 2, 1, 0, 2, 1]
+        let records = days.enumerated().map { index, total in
+            let parts = calendar.dateComponents([.year, .month, .day], from: now - Double(days.count - 1 - index) * 86_400)
+            return BaselineRecord(day: String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!), worktrees: total / 2, sessions: total - total / 2, stacks: 0)
+        }
+        try JSONEncoder().encode(records).write(to: data.appendingPathComponent("baseline.json"))
+        await s.monitor.readHistory()
         s.panel.offerCode()
         let file = URL(fileURLWithPath: ProcessInfo.processInfo.environment["RONDA_PAINEL_CODIGO"]!), end = Date() + seconds
         try Data(s.panel.code!.text.utf8).write(to: file)

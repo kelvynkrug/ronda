@@ -281,6 +281,19 @@ private struct FakeTailscale {
         #expect(try await s.ask("/", s.owner, seconds: 2).status == 0)
     }
 
+    /// Um arquivo que a página pede e o servidor não entrega, ou que fica fora da casca, deixa o app em branco sem rede.
+    @Test func servesAndKeepsEveryFileOfThePage() async throws {
+        let s = try await setup()
+        let page = try await s.ask("/", s.owner).body, shell = try await s.ask("/sw.js", s.owner).body
+        let files = page.matches(of: /(?:src|href)="([^"]+)"/).map { "/" + $0.1.drop { $0 == "/" } }
+        #expect(files.contains("/movimento.js"))
+        for file in files {
+            #expect(try await s.ask(file, s.owner).status == 200, "\(file)")
+            #expect(shell.contains("'\(file)'"), "\(file)")
+        }
+        await s.end()
+    }
+
     /// Ao abrir a Ronda de novo ele volta sozinho, sem deixar um código solto.
     @Test func comesBackWithoutOfferingACode() async throws {
         let s = try await setup()

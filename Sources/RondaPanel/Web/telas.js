@@ -17,16 +17,17 @@ const rotula = texto => / no Mac$/.test(texto) ? noMac(texto) : texto;
 
 function painel() {
   if (!tela) return h('div', { class: 'centro', key: 'espera' }, h('div', { class: 'entrada' }, mudo ? parado() : [h('span', { class: 'gira' }), h('h1', null, 'Dando a primeira volta'), h('p', null, 'Lendo sessões, containers e apps do Mac.')]));
-  const aba = lugar.tab, dentro = aberta() && detalhe(), corpo = { home: inicio, all: tudo, disk: disco, talk: conversa, more: mais }[aba]();
+  const aba = lugar.tab, dentro = noDetalhe(), corpo = { home: inicio, all: tudo, disk: disco, talk: conversa, more: mais }[aba]();
   return h('div', { class: 'casca', key: 'casca' },
     h('main', { key: 'aba-' + aba, class: [dentro && 'com-detalhe', aba === 'talk' && 'conversa', (mudo || antigo) && 'velho', chegando && 'chegando'].filter(Boolean).join(' ') },
       h('section', { class: 'painel lista', key: 'lista' }, mudo && parado(), corpo, aba === 'talk' && campo()),
       h('div', { class: 'divisa', key: 'divisa', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': 'Divisa entre a lista e o detalhe' }),
       h('section', { class: 'painel detalhe', key: 'detalhe', 'aria-label': 'Detalhe' }, mudo && parado(), dentro)),
-    h('nav', { class: 'abas', key: 'abas', 'aria-label': 'Áreas' }, ABAS.map(([id, nome]) =>
-      h('button', { key: id, type: 'button', 'data-faz': 'aba', 'data-d': JSON.stringify({ id }), 'aria-current': id === aba ? 'page' : null },
-        icone(id), h('span', null, nome), id === 'talk' && aba !== 'talk' && (tela.isThinking || chegou) && h('i', { class: 'novo' + (tela.isThinking ? ' pensa' : ''), 'aria-label': tela.isThinking ? 'respondendo' : 'resposta nova' })))));
+    h('nav', { class: 'abas', key: 'abas', 'aria-label': 'Áreas' },
+      h('div', { class: 'fila' }, ABAS.map(([id, nome]) => h('button', { key: id, type: 'button', 'data-faz': 'aba', 'data-d': JSON.stringify({ id }), 'aria-current': id === aba ? 'page' : null }, naAba(id, nome)))),
+      h('div', { class: 'gota', 'aria-hidden': 'true' }, h('div', { class: 'fila' }, ABAS.map(([id, nome]) => h('span', { key: id }, naAba(id, nome)))))));
 }
+const naAba = (id, nome) => [icone(id), h('span', null, nome), id === 'talk' && lugar.tab !== 'talk' && (tela.isThinking || chegou) && h('i', { class: 'novo' + (tela.isThinking ? ' pensa' : ''), role: 'img', 'aria-label': tela.isThinking ? 'respondendo' : 'resposta nova' })];
 
 const parado = () => h('div', { class: 'parado', key: 'parado', role: 'alert' }, desde ? `O Mac não responde desde ${hora(desde)}. O que aparece aqui é de antes.` : 'O Mac não responde. Ele pode estar dormindo, sem rede ou com o painel desligado na Ronda.');
 const esperando = texto => h('div', { class: 'vazio', key: 'espera' }, h('span', { class: 'gira' }), h('p', null, texto));

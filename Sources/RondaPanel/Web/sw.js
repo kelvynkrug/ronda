@@ -1,6 +1,6 @@
 'use strict';
 // Guarda só a casca, para o app abrir e dizer que o Mac não responde. Nenhum dado do Mac passa por aqui.
-const CASCA = 'ronda-casca', ARQUIVOS = ['/', '/app.css', '/desenho.js', '/telas.js', '/app.js', '/app.webmanifest', '/icon-180.png'];
+const CASCA = 'ronda-casca', ARQUIVOS = ['/', '/app.css', '/desenho.js', '/telas.js', '/movimento.js', '/app.js', '/app.webmanifest', '/icon-180.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CASCA).then(c => c.addAll(ARQUIVOS)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));

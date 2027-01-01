@@ -44,9 +44,9 @@ function todas(t) {
   return achadas;
 }
 
-/** Botões que agem num toque e onde cada um está na tela. */
+/** Botões que agem num toque e onde cada um está na tela. Numa coluna só conta a parte de cima: o detalhe `aberto` ou a lista. */
 const DEPRESSA = ['act', 'trash', 'closeTab', 'keep', 'confirm', 'run'];
-const postos = () => new Map([...document.querySelectorAll(DEPRESSA.map(f => `[data-faz=${f}]`).join())].map(e => [(e.closest('.detalhe') ? 'd' : 'l') + e.dataset.faz + JSON.parse(e.dataset.d).row, e.getBoundingClientRect()]).filter(([, r]) => r.height && r.bottom > 0 && r.top < innerHeight));
+const postos = aberto => new Map([...document.querySelectorAll(DEPRESSA.map(f => `[data-faz=${f}]`).join())].filter(e => cabeLado.matches || !aberto === !e.closest('.detalhe')).map(e => [(e.closest('.detalhe') ? 'd' : 'l') + e.dataset.faz + JSON.parse(e.dataset.d).row, e.getBoundingClientRect()]).filter(([, r]) => r.height && r.bottom > 0 && r.top < innerHeight));
 
 let dedo = false, pendente = false, soltando = 0, mexeu = -1e9, falada = '';
 /** `pedida`: a própria pessoa mudou a tela, e sabe onde vai tocar. */
@@ -54,10 +54,11 @@ function pinta(pedida = false) {
   // Com o dedo na tela nada se mexe: o toque cairia em outra linha.
   if (dedo) { pendente = true; return; }
   pendente = false;
-  const antes = !pedida && postos();
+  const antes = !pedida && postos(vista.aberto);
   filhos(document.getElementById('app'), [segredo.get() ? painel() : entrada()]);
   acompanha();
-  if (antes && [...postos()].some(([qual, r]) => !antes.has(qual) || Math.abs(antes.get(qual).top - r.top) > 8)) mexeu = performance.now();
+  if (antes && [...postos(aberta())].some(([qual, r]) => !antes.has(qual) || Math.abs(antes.get(qual).top - r.top) > 8)) mexeu = performance.now();
+  acomoda();
 }
 /** A conversa desce até a última pergunta quando algo novo chega nela. */
 function acompanha() {
@@ -66,8 +67,8 @@ function acompanha() {
   if (ultimo && agora !== falada) document.querySelector('.turno:last-of-type')?.scrollIntoView({ block: 'start' });
   falada = agora;
 }
-const solta = () => { clearTimeout(soltando); soltando = setTimeout(() => { dedo = false; if (pendente) pinta(); }, 60); };
-addEventListener('pointerdown', () => { clearTimeout(soltando); dedo = true; }, { passive: true });
+const solta = e => { if (!e.isPrimary) return; clearTimeout(soltando); soltando = setTimeout(() => { dedo = false; if (pendente) pinta(); }, 60); };
+addEventListener('pointerdown', e => { if (e.isPrimary) { clearTimeout(soltando); dedo = true; } }, { passive: true });
 for (const fim of ['pointerup', 'pointercancel']) addEventListener(fim, solta, { passive: true });
 
 /* ---------- conversa com o Mac ---------- */
@@ -214,7 +215,8 @@ const fixo = () => cabeLado.matches && lugar.tab !== 'talk' && lugar.tab !== 'di
 let recuando = 0;
 function casa() {
   const quer = Math.max(0, lugar.open.length - fixo()), tem = fundo();
-  if (recuando || quer === tem) return;
+  // No app instalado quem volta é o arrasto do próprio detalhe. Sem passos no histórico, o iOS não anima outro por cima.
+  if (instalado || recuando || quer === tem) return;
   if (quer < tem) { recuando = setTimeout(() => { recuando = 0; }, 600); history.go(quer - tem); } else for (let n = tem + 1; n <= quer; n++) history.pushState({ fundo: n }, '');
 }
 /** Depois de mudar o que está aberto. */
@@ -222,6 +224,7 @@ function foi() { tocada = lugar.open.length > 0; casa(); avisa(); escolhe(); }
 
 function vaiPara(tab) {
   if (tab === lugar.tab) { document.querySelector('.lista')?.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  rolagens[lugar.tab] = acha('.lista')?.scrollTop;
   pilhas[lugar.tab] = tocada ? lugar.open.slice(0, 1) : [];
   lugar.tab = tab;
   lugar.open = cabeLado.matches ? pilhas[tab] || [] : [];
@@ -242,11 +245,13 @@ function abre(id, dentro = false) {
 }
 function volta() { lugar.open = lugar.open.slice(0, -1); foi(); pinta(true); }
 
-addEventListener('popstate', () => {
+addEventListener('popstate', e => {
   if (recuando) { clearTimeout(recuando); recuando = 0; return casa(); }
   const cabem = fundo() + fixo();
   if (lugar.open.length <= cabem) return casa();
   lugar.open = lugar.open.slice(0, cabem);
+  // O Safari já mostrou a volta junto com o dedo.
+  if (e.hasUAVisualTransition) { vista.mostrada = true; passo.poe(aberta() ? 1 : 0); }
   foi(); pinta(true);
 });
 
@@ -305,9 +310,9 @@ document.addEventListener('click', e => {
   if (!alvo || alvo.disabled) return;
   const { faz } = alvo.dataset, dados = JSON.parse(alvo.dataset.d || '{}');
   if (faco[faz]) { dedo = false; faco[faz](dados, alvo); pinta(true); return; }
-  // A lista se moveu debaixo do dedo: o toque podia ser para outra linha.
+  // A lista se moveu debaixo do dedo, ou ainda desliza: o toque podia ser para outra linha.
   if (DEPRESSA.includes(faz)) {
-    if (performance.now() - mexeu < 400) return diz('A lista acabou de mudar. Toque de novo.');
+    if ((passo.x > .02 && passo.x < .98) || performance.now() - mexeu < 400) return diz('A lista acabou de mudar. Toque de novo.');
     if (faz === 'act' && cabeLado.matches && alvo.closest('.lista') && lugar.tab !== 'talk' && lugar.tab !== 'disk') abre(dados.row);
   }
   manda(faz, dados);

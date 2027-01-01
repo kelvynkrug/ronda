@@ -212,7 +212,7 @@ public final class Panel {
     private static let files: [String: (name: String, type: String)] = [
         "/": ("index.html", "text/html; charset=utf-8"), "/app.css": ("app.css", "text/css; charset=utf-8"),
         "/desenho.js": ("desenho.js", "text/javascript; charset=utf-8"), "/telas.js": ("telas.js", "text/javascript; charset=utf-8"),
-        "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+        "/movimento.js": ("movimento.js", "text/javascript; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
         "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
         "/icon-180.png": ("icon-180.png", "image/png"),
     ]
@@ -221,7 +221,7 @@ public final class Panel {
 
     private static func version(of web: URL) -> String {
         var digest = SHA256()
-        for name in ["index.html", "app.css", "desenho.js", "telas.js", "app.js"] { digest.update(data: (try? Data(contentsOf: web.appendingPathComponent(name))) ?? Data()) }
+        for name in ["index.html", "app.css", "desenho.js", "telas.js", "movimento.js", "app.js"] { digest.update(data: (try? Data(contentsOf: web.appendingPathComponent(name))) ?? Data()) }
         return digest.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 

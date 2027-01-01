@@ -67,10 +67,10 @@ Três tamanhos, sem perder função em nenhum: fechado (466 × 678), aberto em p
 | Situação | Navegação | Conteúdo |
 |---|---|---|
 | Fechado | Na lateral | Uma coluna; o detalhe cobre a lista |
-| Aberto em pé | Barra embaixo | Lista e detalhe, com divisa que se arrasta, encaixa na dobra e fica onde a pessoa deixou |
+| Aberto em pé | Embaixo | Lista e detalhe, com divisa que se arrasta, encaixa na dobra e fica onde a pessoa deixou |
 | Aberto deitado | Na lateral | Lista e detalhe, com a divisa na dobra |
 
-Alvos de toque de 44 pontos. Sem dica ao passar o mouse: o que ela dizia vai para o detalhe da linha.
+O menu é uma peça de vidro que flutua sobre o conteúdo, sem cor própria: cor continua a dizer só estado. Alvos de toque de 44 pontos. Sem dica ao passar o mouse: o que ela dizia vai para o detalhe da linha.
 
 ## Quando não dá
 
@@ -101,7 +101,19 @@ A publicação no Tailscale acontece ao fim da P1, quando a chave é ligada em A
 | Conversa | A mesma conversa do popover, com os cartões de ação e de regra |
 | Mais | Histórico com desfazer e sobras por dia, regras de limpeza, projetos e pastas |
 
-Barra na lateral com ele fechado ou deitado, embaixo com ele aberto em pé. Num iPhone comum, embaixo. Tocar numa linha abre o detalhe: processos, containers, trechos da conversa, abas do navegador, lote ou folha da worktree. O detalhe de dentro empilha, e o gesto de voltar desfaz um passo.
+Menu na lateral com ele fechado ou deitado, embaixo com ele aberto em pé. Num iPhone comum, embaixo. Tocar numa linha abre o detalhe: processos, containers, trechos da conversa, abas do navegador, lote ou folha da worktree. O detalhe de dentro empilha, e o gesto de voltar desfaz um passo.
+
+### Movimento
+
+Fica em `movimento.js`, que não decide o que aparece: só leva a tela de um desenho ao outro.
+
+- **Mola própria:** a gota do menu e o detalhe andam por uma mola que aceita outro alvo no meio do caminho. Nenhuma transição prende o toque nem precisa terminar para a próxima começar.
+- **Gota:** toque ou arraste o menu. Por dentro dela há uma cópia dos ícones, maior, e a fila de baixo ganha um furo no mesmo lugar. O Safari do iPhone não aplica filtro SVG ao que está atrás do elemento, então a lente é desenhada, não refratada.
+- **Detalhe numa coluna só:** entra por cima da lista, que fica montada e guarda a rolagem. Arrastar para a direita, de qualquer ponto, volta um passo.
+- **Troca de área:** a nova entra pelo lado em que está no menu, e cada uma lembra a rolagem.
+- **App instalado:** não cria passos no histórico, para o gesto do iOS não animar por cima do nosso. No navegador o histórico continua, e a volta que o Safari já mostrou não se repete.
+- **Segurança do toque:** enquanto a lista desliza, botão que age não aceita toque.
+- **Ajustes do iPhone:** com movimento reduzido tudo salta; com transparência reduzida o vidro fica opaco.
 
 ### O que é de cada tela e o que é dos dois
 
@@ -150,3 +162,4 @@ O tamanho real da página no iPhone Duo fechado e aberto, o recorte da câmera n
 - O celular recusa apagar a pasta que contém a própria Ronda.
 - Cinco abas fixas, com o Alívio como tela inicial.
 - P2 e P3 numa entrega só.
+- Menu de vidro e navegação por gestos, feitos na própria página: um app web não tem acesso ao material do sistema.

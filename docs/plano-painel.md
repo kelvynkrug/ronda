@@ -66,9 +66,9 @@ Três tamanhos, sem perder função em nenhum: fechado (466 × 678), aberto em p
 
 | Situação | Navegação | Conteúdo |
 |---|---|---|
-| Fechado | Na lateral | Uma coluna; o detalhe cobre a lista |
+| Fechado | À direita, embaixo do relógio | Uma coluna; o detalhe cobre a lista |
 | Aberto em pé | Embaixo | Lista e detalhe, com divisa que se arrasta, encaixa na dobra e fica onde a pessoa deixou |
-| Aberto deitado | Na lateral | Lista e detalhe, com a divisa na dobra |
+| Aberto deitado | À direita, embaixo do relógio | Lista e detalhe, com a divisa na dobra |
 
 O menu é uma peça de vidro que flutua sobre o conteúdo, sem cor própria: cor continua a dizer só estado. Alvos de toque de 44 pontos. Sem dica ao passar o mouse: o que ela dizia vai para o detalhe da linha.
 
@@ -101,7 +101,7 @@ A publicação no Tailscale acontece ao fim da P1, quando a chave é ligada em A
 | Conversa | A mesma conversa do popover, com os cartões de ação e de regra |
 | Mais | Histórico com desfazer e sobras por dia, regras de limpeza, projetos e pastas |
 
-Menu na lateral com ele fechado ou deitado, embaixo com ele aberto em pé. Num iPhone comum, embaixo. Tocar numa linha abre o detalhe: processos, containers, trechos da conversa, abas do navegador, lote ou folha da worktree. O detalhe de dentro empilha, e o gesto de voltar desfaz um passo.
+Menu na lateral com ele fechado ou deitado, embaixo com ele aberto em pé. Num iPhone comum, embaixo. Na lateral, o menu ocupa a faixa que o iOS já reserva para a câmera e o relógio, como as barras do sistema no Duo, e a lista fica com o resto da largura. Se o iOS reservar a faixa do lado esquerdo, o menu vai junto. Tocar numa linha abre o detalhe: processos, containers, trechos da conversa, abas do navegador, lote ou folha da worktree. O detalhe de dentro empilha, e o gesto de voltar desfaz um passo.
 
 ### Movimento
 
